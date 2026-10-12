@@ -6,6 +6,7 @@ logs/
 venv/
 __pycache__/
 *.pyc
+.ruff_cache/
 .env
 .user.yml
 
@@ -17,6 +18,12 @@ profiles-local.yml
 
 # CoCo session scratch (keep .cortex/skills/, drop auto-saved plans)
 .cortex/plans/
+
+# Private evidence and live evaluation artifacts; public tests are synthetic.
+artifacts/private/
+eval/results/
+eval/private/
+*.agent-trace.json
 
 # OS / editor
 .DS_Store

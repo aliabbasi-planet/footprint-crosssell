@@ -21,10 +21,20 @@ sources:
     schema: CURATED
     tables:
       - name: curated_ccl_revenue
-        description: "Location-level revenue by PRODUCT — the share-of-wallet source."
+        description: "Planet product revenue and transaction diagnostics; not a customer-wide multi-provider wallet denominator."
       - name: curated_tf_all_sources_stores
         description: "Tax Free store master. UID needs '-TRS' suffix stripped."
       - name: curated_salesforce_account
         description: "CRM accounts; only source of WEBSITE/coordinates."
       - name: curated_salesforce_opportunity
         description: "Open opportunities — suppress gaps already in a sales motion."
+
+  - name: candidate_baseline
+    database: DEV_PRESENTATION_AAB
+    schema: CROSSSELL_FOOTPRINT_OPTA
+    description: "Approved frozen input clones, created outside dbt and never overwritten by it."
+    tables:
+      - name: baseline_v0_ccl_customer
+        identifier: BASELINE_V0_CCL_CUSTOMER
+      - name: baseline_v0_ccl_revenue
+        identifier: BASELINE_V0_CCL_REVENUE

@@ -1,12 +1,21 @@
-{{ config(materialized='table', tags=['cortex']) }}
+{{ config(
+    materialized='table',
+    tags=['cortex'],
+    enabled=(not footprint_is_candidate_target()) or var('enable_ai_narratives_in_candidate', false)
+) }}
 
 -- AI commercial briefing per merchant. GROUNDED: the prompt contains ONLY the
 -- figures computed in the marts above and explicitly forbids inventing
 -- locations/operators/numbers. Uses AI_COMPLETE (not the deprecated
 -- SNOWFLAKE.CORTEX.* namespace). Model is pinned via var('cortex_model').
 --
--- Values are stated at the 25%-capture planning case; the 100% figure is passed
--- only as a labelled ceiling so the model cannot present it as expected revenue.
+-- Values are stated at the 25%-capture legacy ILLUSTRATIVE scenario; the 100%
+-- figure is passed only as a labelled ceiling so the model cannot present it as
+-- expected revenue. These pre-generated briefings are NOT regenerated against
+-- the v2 ledger snapshot: no v2 model depends on this mart, and candidate builds
+-- skip it (no AI_COMPLETE cost) unless enable_ai_narratives_in_candidate is set.
+-- Coverage / whitespace counts can be NULL (unsupported): the prompt states
+-- "not available" instead of letting a NULL erase the whole prompt.
 with coverage as (
     select * from {{ ref('mart_footprint_coverage') }}
 ),
@@ -126,22 +135,23 @@ prompted as (
         || 'facts below, write a concise 140-word briefing for the sales team on the '
         || 'cross-sell footprint opportunity for ' || f.merchant || '. Do NOT invent any '
         || 'locations, operators, or numbers beyond those given. Cite the key figures. '
-        || 'Values are a 25%-capture planning case built from Planet''s own per-store revenue; '
+        || 'Values are an ILLUSTRATIVE legacy 25%-capture scenario (unvalidated; not a forecast, floor or '
+        || 'qualified estimate) built from Planet''s own revenue per reporting payment point; '
         || 'ceiling figures assume 100% capture and must NOT be presented as expected revenue. '
-        || 'Lead with the FIRST operator play listed: plays are pre-ranked with winnable warm '
-        || 'introductions first. Facts: '
+        || 'Operator ordering is a historical lead heuristic, not a win probability. '
+        || 'Relationship flags require corroboration. Facts: '
         || 'Vertical=' || coalesce(f.vertical, 'n/a') || '. '
-        || 'Planet serves ' || f.planet_stores || ' active locations across ' || f.planet_countries
+        || 'Planet serves ' || f.planet_stores || ' active payment points (not physical stores) across ' || f.planet_countries
         || ' countries. Brand operates ~' || coalesce(to_varchar(f.brand_total_units), 'n/a')
         || ' units in ~' || coalesce(to_varchar(f.brand_total_countries), 'n/a')
         || ' countries (source: ' || coalesce(f.brand_source_name, 'n/a')
         || ', ' || coalesce(f.brand_as_of_period, 'n/a') || '). '
-        || 'Country coverage=' || coalesce(to_varchar(f.country_coverage_pct), 'n/a') || '%; '
-        || 'countries not yet served=' || f.country_whitespace_count
+        || 'Country coverage=' || coalesce(to_varchar(f.country_coverage_pct) || '%', 'not available (no complete verified brand country list)') || '; '
+        || 'countries not yet served=' || coalesce(to_varchar(f.country_whitespace_count), 'not available')
         || ' (only some have sourced unit counts). '
-        || 'Total sized gap value: EUR ' || coalesce(to_varchar(round(f.total_value_25pct_eur)), '0')
-        || ' at 25% capture (ceiling EUR ' || coalesce(to_varchar(round(f.total_value_full_eur)), '0')
-        || '), across the ' || coalesce(to_varchar(f.sized_countries), '0')
+        || 'Illustrative gap value: ' || coalesce('EUR ' || to_varchar(round(f.total_value_25pct_eur)), 'not available')
+        || ' at 25% capture (100% sensitivity ' || coalesce('EUR ' || to_varchar(round(f.total_value_full_eur)), 'not available')
+        || '), across the ' || coalesce(to_varchar(f.sized_countries), 'unknown number of')
         || ' countries where a sourced unit count shows an un-served gap - do not attribute it to all unserved countries. '
         || 'Largest sized gaps: ' || coalesce(f.top_gaps, 'none sized yet') || '. '
         || 'Win-back countries (Planet served there before, none active now): '

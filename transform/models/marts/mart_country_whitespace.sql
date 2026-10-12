@@ -1,23 +1,33 @@
--- Country-level white-space, valued with Planet's OWN realised economics.
--- One row per merchant x country where the brand is published to operate.
--- gap_units      = external units Planet does not yet serve in that country
--- value_full/_25/_10 = gap_units x per-store benchmark at 100% / 25% / 10% capture
+-- Historical illustrative whitespace, not verified physical-site economics.
+-- One row per selected merchant/country assertion, with unreviewed and secondary
+-- sources explicitly labelled. The legacy benchmark is per reporting UID with
+-- blended fallback; neither it nor a physical-unit gap is qualified.
 --
--- The benchmark is country-level realised revenue-per-store where Planet has
--- data there, otherwise the merchant's blended realised revenue-per-store.
--- Nothing here is an external/estimated revenue figure.
+-- Contract footprint-v2.0: every value in this mart is the LEGACY ILLUSTRATIVE
+-- scenario (scenario_status = ILLUSTRATIVE_LEGACY, qualification_status =
+-- WITHHELD). It subtracts payment points (UIDs) from brand-published physical
+-- units and values them with revenue per reporting UID, so it is not a forecast,
+-- floor or qualified estimate. It is kept, unchanged in method, so the old
+-- scenario stays reproducible next to the qualified ledger (mart_value_ledger),
+-- which references these rows by economic_opportunity_id. The external count is
+-- the single selected assertion per merchant x country (int_external_evidence),
+-- never a sum across publishers with mixed provenance.
 with external_country as (
     select
         merchant,
         country,
-        sum(external_units)                 as external_units,
-        max(source_name)                    as source_name,
-        max(source_url)                     as source_url,
-        max(as_of_period)                   as as_of_period,
-        max(source_tier)                    as source_tier
-    from {{ ref('int_external_footprint') }}
-    where granularity = 'country'
-    group by 1, 2
+        value_number                        as external_units,
+        source_name,
+        source_url,
+        as_of_period,
+        source_tier,
+        source_kind,
+        source_admissibility,
+        evidence_status,
+        review_state
+    from {{ ref('int_external_evidence') }}
+    where metric = 'COUNTRY_UNITS'
+      and is_selected
 ),
 
 internal as (
@@ -71,7 +81,11 @@ combined as (
         e.source_name,
         e.source_url,
         e.as_of_period,
-        e.source_tier
+        e.source_tier,
+        e.source_kind,
+        e.source_admissibility,
+        e.evidence_status,
+        e.review_state
     from external_country e
     left join internal i on e.merchant = i.merchant and e.country = i.country
     left join merchant_vertical mv on e.merchant = mv.merchant
@@ -99,5 +113,16 @@ select
     source_name,
     source_url,
     as_of_period,
-    source_tier
+    source_tier,
+    -- v2 contract columns ---------------------------------------------------
+    {{ footprint_economic_opportunity_id('merchant', 'country') }} as economic_opportunity_id,
+    'ILLUSTRATIVE_LEGACY'                                   as scenario_status,
+    'EXTERNAL_UNITS_MINUS_PAYMENT_POINTS'                   as gap_units_basis,
+    'REVENUE_PER_REPORTING_UID_TTM'                         as benchmark_method,
+    'UNVERIFIED_ASSUMED_EUR'                                as currency_status,
+    source_kind,
+    source_admissibility,
+    evidence_status,
+    review_state,
+    'WITHHELD'                                              as qualification_status
 from combined

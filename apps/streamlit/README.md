@@ -1,12 +1,20 @@
 # Footprint Cross-Sell dashboard: install and run
 
 This guide covers running the **Option A Streamlit app on your own computer**.
-Use the same instructions on `optionA` and `dev`. The entry point is
+This version is released only on `optionA`; `dev` is unchanged. The entry point is
 `apps/streamlit/streamlit_app.py`, not a file at the repository root.
 
 The dashboard reads existing Snowflake marts. It does not create them, research
-new merchants, or generate AI briefings at startup. You need an authorized
-Snowflake connection even though the code repository is public.
+new merchants, generate AI briefings or show pre-generated narratives. You need
+an authorized Snowflake connection even though the code repository is public.
+
+It has four tabs: **Steering summary** (all nine merchants), **Opportunities**
+(the value ledger for one scenario), **Evidence & method** (gates, citations and
+run context) and **Ask the analyst** (optional Cortex Agent chat). Observed
+revenue, qualified scenario values, the illustrative legacy scenario and
+withheld/unknown opportunity are shown separately and never added together. An
+unknown value is shown as a status such as *No supported total yet*, never as
+zero. Internal counts are payment points (source UIDs), not stores.
 
 ## Prerequisites
 
@@ -40,7 +48,7 @@ git clone --branch optionA https://github.com/aliabbasi-planet/footprint-crossse
 Set-Location footprint-crosssell
 ```
 
-Use `--branch dev` instead for `dev`. If the repo is already cloned, open a
+If the repo is already cloned, open a
 PowerShell terminal in its root instead of cloning again.
 
 ### 2. Create the venv and install requirements
@@ -132,7 +140,7 @@ After configuring the connection, copy this as **one whole line**. Change only
 `footprint-local` if your connection has a different name. Keep every semicolon:
 
 ```powershell
-$env:SNOWFLAKE_DEFAULT_CONNECTION_NAME="footprint-local"; Set-Location ".\apps\streamlit"; & "..\..\.venv\Scripts\python.exe" -m streamlit run ".\streamlit_app.py" --server.address 127.0.0.1 --server.port 8501 --server.headless true
+$repo=(Get-Location).Path; $env:SNOWFLAKE_DEFAULT_CONNECTION_NAME="footprint-local"; Set-Location "$repo\apps\streamlit"; & "$repo\.venv\Scripts\python.exe" -m streamlit run "$repo\apps\streamlit\streamlit_app.py" --server.address 127.0.0.1 --server.port 8510 --server.headless true
 ```
 
 This changes the working directory so Streamlit reads
@@ -143,13 +151,28 @@ This changes the working directory so Streamlit reads
 Do not repeat `Set-Location .\apps\streamlit` from inside that folder. Use:
 
 ```powershell
-$env:SNOWFLAKE_DEFAULT_CONNECTION_NAME="footprint-local"; & "..\..\.venv\Scripts\python.exe" -m streamlit run ".\streamlit_app.py" --server.address 127.0.0.1 --server.port 8501 --server.headless true
+$env:SNOWFLAKE_DEFAULT_CONNECTION_NAME="footprint-local"; & "..\..\.venv\Scripts\python.exe" -m streamlit run ".\streamlit_app.py" --server.address 127.0.0.1 --server.port 8510 --server.headless true
 ```
+
+### Run the v2 candidate
+
+The v2 marts are built only in the isolated candidate schema
+`DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPTA`. To read them on a **separate
+port**, leaving other running dashboards untouched, run this from the repository root as
+**one whole line**. It resolves absolute paths first:
+
+```powershell
+$repo=(Get-Location).Path; $env:SNOWFLAKE_DEFAULT_CONNECTION_NAME="footprint-local"; $env:FOOTPRINT_DB="DEV_PRESENTATION_AAB"; $env:FOOTPRINT_SCHEMA="CROSSSELL_FOOTPRINT_OPTA"; Set-Location "$repo\apps\streamlit"; & "$repo\.venv\Scripts\python.exe" -m streamlit run "$repo\apps\streamlit\streamlit_app.py" --server.address 127.0.0.1 --server.port 8510 --server.headless true
+```
+
+Then open **http://127.0.0.1:8510**. `FOOTPRINT_SCHEMA` stays set in that
+terminal; close it, or run `Remove-Item Env:FOOTPRINT_SCHEMA`, before launching
+against the default schema again.
 
 ### What to expect
 
 1. Wait for the terminal's server-started message and URL.
-2. Open **http://127.0.0.1:8501** in a normal browser. Headless mode means Streamlit
+2. Open **http://127.0.0.1:8510** in a normal browser. Headless mode means Streamlit
    does not open that page automatically.
 3. On the first data load, a browser sign-in window may open for Snowflake SSO.
    Complete it and return to the dashboard. An already-valid session can avoid
@@ -182,22 +205,33 @@ Keep the file private to your user. Then, from the repository root:
 
 ```bash
 cd apps/streamlit
-SNOWFLAKE_DEFAULT_CONNECTION_NAME=footprint-local ../../.venv/bin/python -m streamlit run streamlit_app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true
+SNOWFLAKE_DEFAULT_CONNECTION_NAME=footprint-local ../../.venv/bin/python -m streamlit run streamlit_app.py --server.address 127.0.0.1 --server.port 8510 --server.headless true
 ```
 
-Open http://127.0.0.1:8501 and complete SSO when requested. If you are already in
+Open http://127.0.0.1:8510 and complete SSO when requested. If you are already in
 `apps/streamlit`, omit the `cd` line when restarting.
 
 ## Data requirements
 
-Default location: **`DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT`**.
+Default location: **`DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT`**. The app first
+probes `MART_RUN_CONTEXT`. When it has exactly one row, the app pins that row's
+`snapshot_id` and `policy_version`, reads the v2 marts and rejects mixed snapshots,
+ambiguous run context or unsupported contract versions rather than hiding the error:
 
-| Mart | Required? | Purpose |
-|---|---|---|
-| `MART_FOOTPRINT_COVERAGE` | Yes | Merchant footprint and coverage |
-| `MART_COUNTRY_WHITESPACE` | Yes | Country gaps and estimated values |
-| `MART_OPERATOR_OPPORTUNITIES` | Yes | Operator leads and relationship context |
-| `MART_MERCHANT_NARRATIVES` | No | Pre-generated AI briefings |
+| Mart | Purpose |
+|---|---|
+| `MART_RUN_CONTEXT` | Build, snapshot, policy and data-through context |
+| `MART_STEERING_SUMMARY` | One row per merchant; observed, qualified and illustrative values kept apart |
+| `MART_VALUE_LEDGER` | One row per economic opportunity and scenario, with gates and withheld reasons |
+| `MART_EVIDENCE_READINESS` | Gate status, reason, owner and next action per merchant |
+
+Without a v2 run context the app falls back to the legacy marts:
+`MART_FOOTPRINT_COVERAGE` and `MART_COUNTRY_WHITESPACE` (required) and
+`MART_OPERATOR_OPPORTUNITIES` (optional, reference only). Legacy mode shows a
+warning, labels every value illustrative and unvalidated, hides the legacy
+coverage ratios (they divide independent counts) and disables chat.
+`MART_MERCHANT_NARRATIVES` is no longer read. To read the v2 candidate, see
+[Run the v2 candidate](#run-the-v2-candidate).
 
 Your configured Snowflake role needs access to these objects and a usable query
 warehouse. Ask the data owner to provision access or build missing marts; the
@@ -219,9 +253,48 @@ export FOOTPRINT_DB="YOUR_DATABASE"
 export FOOTPRINT_SCHEMA="YOUR_SCHEMA"
 ```
 
-Restart the server after changing connection settings or target variables.
-Loading/rerunning the app may query Snowflake and use warehouse credits. The
-cached UI does not itself rebuild the marts or call an AI model.
+Restart the server after changing connection settings or target variables. The
+names must be unquoted identifiers; anything else is rejected before a query
+runs. Data is loaded once per browser session and kept for 10 minutes; use
+**Refresh data** in the sidebar to reload. Loading queries Snowflake and uses
+warehouse credits. The app never rebuilds marts, and it calls an AI model only
+when you send a chat question to a configured agent.
+
+## Optional: Ask the analyst (Cortex Agent chat)
+
+Chat is off unless an agent is configured, and the dashboard works without it.
+Set these **non-secret** variables before launching:
+
+| Variable | Meaning |
+|---|---|
+| `FOOTPRINT_AGENT_FQN` | `DATABASE.SCHEMA.AGENT` with unquoted identifiers. The known unrelated `DEV_PRESENTATION_RT.DATAMART.CROSS_SELL` is explicitly blocked. Configure only an authorized footprint agent. |
+| `FOOTPRINT_AGENT_VERSION` | Optional: `LIVE`, `DEFAULT`, `LAST`, `FIRST` or `VERSION$<n>` |
+| `FOOTPRINT_AGENT_TIMEOUT_SECONDS` | Optional cancellation threshold, 5 to 900; default 120. Driver cancellation can finish later, so this is not a hard UI deadline. |
+| `FOOTPRINT_AGENT_REQUIRED_TOOLS` | Optional comma-separated tool names |
+| `FOOTPRINT_AGENT_HOSTED_VERIFIED` | Snowflake-hosted runtime only; leave unset until hosted identity and access are verified |
+
+Questions go through your own authenticated connection (`DATA_AGENT_RUN`). Each
+is pinned to the dashboard's snapshot, policy, scenario and filters, and changing
+any of them clears the conversation. The app never shows the agent's thinking.
+It masks every figure in the agent's prose, and it shows result rows only when
+they match rows of the dashboard's own pinned marts; other rows are withheld
+with the reason. **Clear chat** and **Reset filters** are separate buttons. Chat
+is disabled for legacy marts and, by default, in a Snowflake-hosted runtime.
+The offline tests patch the agent call, so they do not show that a live agent
+works.
+
+The isolated candidate was separately tested locally for this release, including
+an actual in-app question. Use it only with the candidate schema and pinned data:
+
+```powershell
+$env:FOOTPRINT_AGENT_FQN="DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPTA.AGENT_FOOTPRINT_ANALYST"
+$env:FOOTPRINT_AGENT_VERSION='VERSION$1'
+```
+
+The app can show a matched result table while withholding an additional unmatched
+explanation table. It keeps the overall answer marked unverified in that case.
+The [agent runbook](../../sql/agent/README.md) records smoke-test limits and the
+remaining Finance, evidence and hosted-runtime dependencies.
 
 ## Verify the installation
 
@@ -234,16 +307,19 @@ From the repository root, these commands require no Snowflake login:
 ```
 
 On macOS/Linux replace `& .\.venv\Scripts\python.exe` with `.venv/bin/python`.
-The tests use synthetic fixtures and mock Snowflake access. They check the
-actual app's rendering and filters, including empty/error states, but do not
-validate live figures, sources, database permissions or SSO. Streamlit may log
-`missing ScriptRunContext` or `No runtime found` during these headless tests;
-those messages alone are not a failed test. Check the final test result.
+The tests use synthetic fixtures, mock Snowflake access and a patched agent call;
+they never open a connection or call an agent. They check rendering, filters,
+scenario selection, the legacy fallback, reset/clear separation, chat gating and
+result withholding. They do not validate live figures, sources, database
+permissions, SSO or agent behaviour. Streamlit may log
+`missing ScriptRunContext` or `No runtime found` during these headless tests,
+and one test deliberately logs a load-failure traceback; those messages alone
+are not a failed test. Check the final test result.
 
 While the app is running, use a **second terminal** to check server health:
 
 ```powershell
-curl.exe --fail --show-error --max-time 5 http://127.0.0.1:8501/_stcore/health
+curl.exe --fail --show-error --max-time 5 http://127.0.0.1:8510/_stcore/health
 ```
 
 Use `curl` rather than `curl.exe` on macOS/Linux. The expected body is `ok`.
@@ -260,10 +336,12 @@ loaded. Open the dashboard and check its visible content too.
 | `venv\Scripts\python.exe` is not recognized | The folder is `.venv` with a leading dot. Check your working directory and complete the install step. |
 | `streamlit` is not recognized / imports missing | Use the explicit `.venv` Python commands rather than a globally installed `streamlit`. Reinstall from `requirements.txt` and run `pip check`. |
 | `No module named pip` in an existing venv | Run that venv's Python with `-m ensurepip --upgrade`, then install requirements. |
-| Port 8501 already in use | Stop your previous app instance, or choose `--server.port 8502` and open `http://127.0.0.1:8502`. Do not assume the port changes automatically. |
+| Port 8510 already in use | Choose another free port in the command and URL; do not stop unrelated dashboards. The port does not change automatically. |
 | `keyring` missing warning | Reinstall the requirements into the same `.venv` and restart. The secure-local-storage extra and keyring are included. OS keyring or SSO policy issues can still cause repeat sign-ins. |
 | Connection entry not found / wrong account | Check the section name in your home `connections.toml` and `SNOWFLAKE_DEFAULT_CONNECTION_NAME`; an IDE connection or CLI config alone is not sufficient. Restart after changes. |
 | Database, schema or mart unavailable | Check the configured role and target names with the data owner. Installing more Python packages does not solve missing data or access. |
+| Yellow "Legacy marts" warning | `MART_RUN_CONTEXT` is missing or inaccessible. Check the explicit target and access; this warning is not proof that the table is absent. |
+| "Chat is disabled: ..." | Read the message: no agent configured, an invalid or forbidden agent name, legacy marts, or an unverified hosted runtime. The dashboard keeps working. |
 | Repeated `use_container_width` warnings | Update to the current app; it uses `width="stretch"`. Restart after updating dependencies. |
 | SSO request appears to hang | Finish sign-in in your existing browser windows. If there is no prompt, inspect the terminal locally. Do not paste the long authentication URL or tokens into tickets or public logs. |
 
@@ -275,9 +353,13 @@ history cleanup.
 
 ## Files and privacy
 
-- `streamlit_app.py`: dashboard and SiS/local connection selection.
+- `streamlit_app.py`: dashboard, chat tab and SiS/local connection selection.
+- `lib/data.py`: v2 probe, snapshot pinning, legacy fallback and per-session cache.
+- `lib/metrics.py`: null-safe totals, formatting, exports and the chat result validator.
+- `lib/context.py`: filter, scenario and chat session state.
+- `lib/agent_client.py`: Cortex Agent client (fail-closed answer parsing).
 - `requirements.txt`: local Python dependencies, including SSO-cache support.
-- `tests/test_app.py`: offline tests; fixtures are not external research data.
+- `tests/`: offline tests; fixtures are synthetic, not external research data.
 - `.streamlit/config.toml`: project theme.
 - `environment.yml`: separate Snowflake warehouse-runtime package specification.
 - `snowflake.yml`: separate Snowflake container-runtime deployment manifest.

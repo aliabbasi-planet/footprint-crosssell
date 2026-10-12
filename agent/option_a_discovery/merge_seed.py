@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Merge validated Option A candidate rows into a dbt seed CSV (for a PR).
 
-Upserts on the seed's natural key: existing keys are updated, new keys appended.
+Upserts on the assertion key (including source URL and as-of period): corrections
+to the same assertion update it; new publications append without erasing history.
 Prints an added/updated/unchanged summary. Writes in-place (or to --out) so the
 change can be reviewed as a git diff and merged via pull request.
 
@@ -10,18 +11,14 @@ Usage:
         --candidates candidates.csv \
         --seed ../../transform/seeds/ext_country_units.csv
 
-Run validate_candidates.py FIRST — this script assumes candidates are valid.
+This script validates promotion itself and never backfills candidate provenance.
 Stdlib only.
 """
 import argparse
 import csv
 import sys
 
-KEYS = {
-    "country_units": ["merchant", "country"],
-    "brand_totals": ["merchant"],
-    "operator_map": ["merchant", "country", "operator_name"],
-}
+from validate_candidates import KEYS, candidate_errors
 
 
 def read_rows(path):
@@ -31,7 +28,8 @@ def read_rows(path):
 
 
 def key_of(row, keycols):
-    return tuple((row.get(c) or "").strip().upper() for c in keycols)
+    return tuple((row.get(column) or "").strip() if column == "source_url"
+                 else (row.get(column) or "").strip().upper() for column in keycols)
 
 
 def main() -> int:
@@ -40,16 +38,31 @@ def main() -> int:
     ap.add_argument("--candidates", required=True)
     ap.add_argument("--seed", required=True)
     ap.add_argument("--out", help="output path (default: overwrite --seed)")
+    ap.add_argument("--review-file", required=True, help="approved independent review bound to candidate SHA256")
+    ap.add_argument("--dry-run", action="store_true", help="validate and report without writing")
     args = ap.parse_args()
 
     keycols = KEYS[args.schema]
     seed_rows, seed_cols = read_rows(args.seed)
     cand_rows, cand_cols = read_rows(args.candidates)
 
+    errors = candidate_errors(args.schema, args.candidates, review_file=args.review_file)
+    if errors:
+        for error in errors:
+            print(f"FAIL: {error}")
+        return 1
+    seed_keys = [key_of(row, keycols) for row in seed_rows]
+    if len(seed_keys) != len(set(seed_keys)):
+        print("FAIL: seed contains duplicate natural keys")
+        return 1
+
     extra = [c for c in cand_cols if c not in seed_cols]
     if extra:
         print(f"FAIL: candidate has columns not in the seed: {extra}")
         print(f"      seed columns: {seed_cols}")
+        return 1
+    if set(cand_cols) != set(seed_cols):
+        print("FAIL: candidate must supply the complete seed schema; no old-field backfill")
         return 1
 
     index = {key_of(r, keycols): i for i, r in enumerate(seed_rows)}
@@ -60,10 +73,6 @@ def main() -> int:
         merged = {c: (cand.get(c) if cand.get(c) not in (None, "") else "") for c in seed_cols}
         if k in index:
             existing = seed_rows[index[k]]
-            # keep existing values for any columns the candidate left blank
-            for c in seed_cols:
-                if merged[c] == "" and existing.get(c) not in (None, ""):
-                    merged[c] = existing[c]
             if {c: existing.get(c, "") for c in seed_cols} == merged:
                 unchanged += 1
             else:
@@ -75,6 +84,9 @@ def main() -> int:
             added += 1
 
     out = args.out or args.seed
+    if args.dry_run:
+        print(f"DRY RUN: {added} added; {updated} updated; {unchanged} unchanged. No file written.")
+        return 0
     with open(out, "w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=seed_cols)
         writer.writeheader()

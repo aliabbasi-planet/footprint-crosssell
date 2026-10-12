@@ -24,3 +24,8 @@ entities:
     artifacts:
       - streamlit_app.py
       - .streamlit/config.toml
+      - lib/__init__.py
+      - lib/data.py
+      - lib/metrics.py
+      - lib/context.py
+      - lib/agent_client.py

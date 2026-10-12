@@ -18,8 +18,9 @@ select
     'operator_map_missing_provenance' as failure,
     merchant,
     country,
-    'opt_a_registers' as source_id
+    source_id
 from {{ ref('ext_option_a_operators') }}
 where source_url is null
    or as_of_period is null
    or trim(source_url) = ''
+   or source_id is null

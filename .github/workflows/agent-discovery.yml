@@ -33,12 +33,14 @@ jobs:
           python-version: '3.11'
       - name: Validate committed external seeds
         run: |
-          python agent/option_a_discovery/validate_candidates.py --schema country_units transform/seeds/ext_country_units.csv
-          python agent/option_a_discovery/validate_candidates.py --schema brand_totals  transform/seeds/ext_brand_totals.csv
-          python agent/option_a_discovery/validate_candidates.py --schema operator_map  transform/seeds/ext_operator_map.csv
+          python agent/option_a_discovery/validate_candidates.py --mode history --schema country_units transform/seeds/ext_country_units.csv
+          python agent/option_a_discovery/validate_candidates.py --mode history --schema brand_totals  transform/seeds/ext_brand_totals.csv
+          python agent/option_a_discovery/validate_candidates.py --mode history --schema operator_map  transform/seeds/ext_operator_map.csv
       - name: Validate a candidate file (if provided)
         if: ${{ github.event.inputs.candidates_path != '' }}
+        env:
+          CANDIDATE_PATH: ${{ github.event.inputs.candidates_path }}
+          CANDIDATE_SCHEMA: ${{ github.event.inputs.schema }}
         run: |
           python agent/option_a_discovery/validate_candidates.py \
-            --schema "${{ github.event.inputs.schema }}" \
-            "${{ github.event.inputs.candidates_path }}"
+            --mode history --schema "$CANDIDATE_SCHEMA" "$CANDIDATE_PATH"

@@ -23,15 +23,26 @@ models:
         data_tests: [not_null]
 
   - name: int_internal_footprint
-    description: "Internal served footprint at merchant x canonical-country grain (stores, cities, accounts)."
+    description: >
+      Internal served footprint at merchant x canonical-country grain. Every count
+      is a PAYMENT POINT (distinct source-native CCL UID), not a physical shop or
+      hotel; there is no approved UID-to-site bridge.
     columns:
       - name: merchant
         data_tests: [not_null]
       - name: country
         data_tests: [not_null]
+      - name: payment_point_grain
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['SOURCE_UID']
 
   - name: int_value_benchmark
-    description: "Planet's own TTM realised revenue per served store, by merchant x country."
+    description: >
+      LEGACY: TTM revenue per UID with any revenue row, by merchant x country. Feeds
+      only the legacy illustrative whitespace scenario; v2 diagnostics live in
+      int_benchmark_v2.
     columns:
       - name: merchant
         data_tests: [not_null]
@@ -41,7 +52,9 @@ models:
   - name: int_external_footprint
     description: >
       Unified external footprint, gated by external_source_registry + the
-      enabled_source_tiers var. Option A active; B/C auto-union when enabled.
+      enabled_source_tiers var on each row's own source_id. Option A active; B/C
+      auto-union when enabled. Quarantined leads pass this gate; qualification is
+      decided per row in int_external_evidence.
     columns:
       - name: merchant
         data_tests: [not_null]
@@ -54,3 +67,103 @@ models:
           - accepted_values:
               arguments:
                 values: ['A', 'B', 'C']
+
+  - name: int_external_evidence
+    description: >
+      One row per external assertion (country units, region units, brand total
+      units, brand total countries, operator of record) with row-level source
+      admissibility from known metadata only (registry + publisher policy), human
+      review state, freshness, and exactly one selected assertion per key.
+    columns:
+      - name: assertion_id
+        data_tests: [not_null, unique]
+      - name: metric
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['COUNTRY_UNITS', 'REGION_UNITS', 'BRAND_TOTAL_UNITS', 'BRAND_TOTAL_COUNTRIES', 'OPERATOR_OF_RECORD']
+      - name: source_url
+        data_tests: [not_null]
+      - name: as_of_period
+        data_tests: [not_null]
+      - name: source_admissibility
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['ADMISSIBLE_PRIMARY', 'ADMISSIBLE_REGISTER', 'OPERATOR_SCOPE_ONLY', 'REQUIRES_REVIEW',
+                         'QUARANTINED_SECONDARY', 'INADMISSIBLE_MISLABELED', 'INELIGIBLE_SOURCE']
+      - name: evidence_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['SOURCED_PRIMARY', 'SOURCED_REGISTER', 'SOURCED_OPERATOR_SCOPE', 'SOURCED_SECONDARY',
+                         'SOURCED_REQUIRES_REVIEW', 'SOURCED_ZERO', 'CONFLICT', 'REJECTED_BY_REVIEW', 'INELIGIBLE']
+      - name: is_selected
+        data_tests: [not_null]
+
+  - name: int_country_set_coverage
+    description: >
+      Set-based country coverage per PoC merchant (all nine), gated on list
+      completeness. coverage % and global whitespace are NULL unless the brand
+      country list is complete and admissible. QUARANTINED_LIST means a list exists
+      but no row is admissible (secondary or pending publisher review).
+    columns:
+      - name: merchant
+        data_tests: [not_null, unique]
+      - name: country_list_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['COMPLETE_LIST', 'PARTIAL_LIST', 'QUARANTINED_LIST', 'NO_COUNTRY_LIST']
+      - name: country_coverage_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['SUPPORTED_COMPLETE_LIST_REVIEWED',
+                         'NOT_AVAILABLE_PARTIAL_LIST', 'NOT_AVAILABLE_QUARANTINED_LIST',
+                         'NOT_AVAILABLE_NO_LIST', 'NOT_COMPARABLE_SCOPE']
+
+  - name: int_revenue_uid_product_month
+    description: >
+      Observed revenue at source_system x UID x product x month x revenue-country
+      grain for PoC-resolved UIDs. Multi-merchant UIDs are an unattributed residual
+      (merchant NULL), never credited to every brand. Currency and net/gross basis
+      are not in the source (UNVERIFIED_ASSUMED_EUR). in_common_window marks the
+      common reference window used by all v2 totals.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['source_system', 'uid', 'product', 'datemonth', 'country_raw']
+    columns:
+      - name: uid
+        data_tests: [not_null]
+      - name: attribution_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['UNIQUE_MERCHANT', 'MULTI_MERCHANT_UNRESOLVED', 'UNMATCHED_SOURCE_KEY']
+
+  - name: int_benchmark_v2
+    description: >
+      Benchmark diagnostics per merchant x country x product cohort over the common
+      window: support (reporting UIDs, UID-months), dispersion, concentration and
+      matching coverage. Comparable rates stay NULL (benchmark_status WITHHELD)
+      because no independent eligible exposure exists and UIDs are not sites.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['merchant', 'country', 'product', 'source_system']
+    columns:
+      - name: merchant
+        data_tests: [not_null]
+      - name: revenue_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['OBSERVED', 'NO_REVENUE_ROWS']
+      - name: benchmark_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['WITHHELD', 'SUPPORTED']

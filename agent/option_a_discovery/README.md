@@ -36,13 +36,30 @@ Tier-A filing research works with web_fetch alone; the register steps use these.
    ```bash
    python agent/option_a_discovery/validate_candidates.py --schema country_units candidates.csv
    ```
-3. On PASS, merge into the seed:
+3. History validation only checks retained/unreviewed metadata:
+   `python agent/option_a_discovery/validate_candidates.py --mode history --schema country_units candidates.csv`.
+   It never approves a claim. Before promotion, an independent reviewer must verify
+   the source body, dated scope, units and completeness; search snippets are leads.
+   The default `promotion` mode also checks registry/publisher admissibility.
+4. Supply a private review JSON with `decision: "APPROVED"`, `reviewed_by`,
+   `reviewed_at` (ISO date), `evidence_ref`, and `candidate_sha256` (SHA256 of the
+   exact CSV bytes). The tool validates the record and digest, not the reviewer's
+   identity; enforce independent review through repository controls. Do not have
+   the agent invent reviewer approval. Merge first with `--dry-run`:
    ```bash
    python agent/option_a_discovery/merge_seed.py --schema country_units \
-       --candidates candidates.csv --seed transform/seeds/ext_country_units.csv
+       --candidates candidates.csv --seed transform/seeds/ext_country_units.csv \
+       --review-file docs/private_review.json --dry-run
    ```
-4. Commit and open a PR: `data(option-a): refresh <merchant> footprint <as_of>`.
-   The PR check re-runs the validator; review verifies each source_url; merge to
+   Remove `--dry-run` only after approval. Partial schemas, missing provenance,
+   duplicate keys and changed-after-review candidates are refused; existing
+   provenance is never backfilled onto a replacement number. Assertion keys include
+   the source URL and as-of period, so a new publication preserves old/quarantined
+   history. Unpublished brand counts and unknown relationship flags remain blank,
+   never invented zeros or false relationships.
+5. Commit/open a PR only when authorized, to the explicitly approved branch.
+   This session releases code only to `optionA`, never `dev`.
+   The PR check validates historical metadata; review verifies each source_url; merge to
    `main` deploys to UAT via the dbt pipeline.
 
 ## Extending to Option B/C (when licensed)

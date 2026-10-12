@@ -41,3 +41,20 @@ footprint_crosssell:
       database: PROD_PRESENTATION
       schema: CROSSSELL_FOOTPRINT
       threads: 4
+
+    # Isolated Option A candidate (evidence-qualified v2 build). Writes ONLY to
+    # the allow-listed candidate schema: generate_schema_name ignores +schema for
+    # this target and the on-run-start guard refuses any other location. Run from
+    # transform/ on any OS:  dbt build --target opta --profiles-dir .
+    opta:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT', 'HA17763') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') }}"
+      authenticator: "{{ env_var('SNOWFLAKE_AUTHENTICATOR', 'snowflake') }}"
+      role: "{{ env_var('SNOWFLAKE_ROLE', 'DATA_SCIENTIST') }}"
+      warehouse: "{{ env_var('SNOWFLAKE_WAREHOUSE', 'DATA_SCIENCE') }}"
+      database: "{{ env_var('FOOTPRINT_CANDIDATE_DATABASE', 'DEV_PRESENTATION_AAB') }}"
+      schema: "{{ env_var('FOOTPRINT_CANDIDATE_SCHEMA', 'CROSSSELL_FOOTPRINT_OPTA') }}"
+      threads: 4
+      client_session_keep_alive: false

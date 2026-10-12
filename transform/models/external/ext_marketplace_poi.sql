@@ -12,17 +12,25 @@
 --      aggregate to merchant x country counts matching the contract below.
 --
 -- Contract (must match int_external_footprint):
---   merchant, country, external_units, granularity, source_id,
---   source_name, source_url, as_of_period, source_tier
+--   merchant, country, country_raw, external_units, value_qualifier, granularity,
+--   source_id, source_kind, source_name, source_url, as_of_period, as_of_basis,
+--   source_tier, review_state
+-- Licensed POI rows are classified LICENSED_POI and still need a publisher
+-- policy + human review before they can qualify (macros/footprint_evidence.sql).
 -- =============================================================================
 select
     cast(null as varchar)         as merchant,
     cast(null as varchar)         as country,
+    cast(null as varchar)         as country_raw,
     cast(null as number)          as external_units,
+    cast('AS_PUBLISHED' as varchar) as value_qualifier,
     cast('location' as varchar)   as granularity,
     'opt_c_marketplace_poi'       as source_id,
+    cast('LICENSED_POI' as varchar) as source_kind,
     cast('Marketplace POI share' as varchar) as source_name,
     cast(null as varchar)         as source_url,
     cast(null as varchar)         as as_of_period,
-    cast('C' as varchar)          as source_tier
+    cast('RETRIEVAL_DATE' as varchar) as as_of_basis,
+    cast('C' as varchar)          as source_tier,
+    cast('UNREVIEWED' as varchar) as review_state
 where false

@@ -16,9 +16,9 @@ jobs:
           python-version: '3.11'
       - name: Validate external seeds carry source_url + as_of
         run: |
-          python agent/option_a_discovery/validate_candidates.py --schema country_units transform/seeds/ext_country_units.csv
-          python agent/option_a_discovery/validate_candidates.py --schema brand_totals  transform/seeds/ext_brand_totals.csv
-          python agent/option_a_discovery/validate_candidates.py --schema operator_map  transform/seeds/ext_operator_map.csv
+          python agent/option_a_discovery/validate_candidates.py --mode history --schema country_units transform/seeds/ext_country_units.csv
+          python agent/option_a_discovery/validate_candidates.py --mode history --schema brand_totals  transform/seeds/ext_brand_totals.csv
+          python agent/option_a_discovery/validate_candidates.py --mode history --schema operator_map  transform/seeds/ext_operator_map.csv
 
   build:
     needs: provenance-gate

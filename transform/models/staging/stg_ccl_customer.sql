@@ -20,5 +20,9 @@ select
     sf_new_vertical,
     sf_opportunity_id,
     dccprovider
+{% if footprint_is_candidate_target() %}
+from {{ source('candidate_baseline', 'baseline_v0_ccl_customer') }}
+{% else %}
 from {{ source('datamart', 'dim_ccl_customer') }}
+{% endif %}
 where coalesce(brand, customer_name, sf_account_name) is not null

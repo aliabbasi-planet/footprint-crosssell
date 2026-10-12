@@ -1,6 +1,18 @@
 -- Portfolio coverage per merchant: what Planet serves today vs the brand's
 -- published global footprint. One row per merchant. All external figures carry
--- their brand source + as-of so the number is defensible.
+-- their source + as-of for review; those fields alone do not make a claim verified.
+--
+-- Contract footprint-v2.0 (columns kept for the app's legacy path; new columns
+-- appended):
+--   * planet_stores counts PAYMENT POINTS (distinct source UIDs), not shops or
+--     hotels, so store_coverage_pct is NULL (store_coverage_status explains why)
+--     until an approved UID-to-site bridge exists.
+--   * country_coverage_pct / country_whitespace_count are SET-based
+--     (int_country_set_coverage) and NULL unless the brand country list is
+--     complete and admissible - never a ratio of two independent counts, never
+--     capped at 100, unknown never rendered as 0.
+--   * the brand total row is the selected assertion from int_external_evidence
+--     (one applicable publication per merchant; publishers are never summed).
 with internal as (
     select
         merchant,
@@ -21,14 +33,35 @@ ext_country as (
     select
         merchant,
         count(distinct country)                     as external_known_countries,
-        sum(external_units)                         as external_known_units
-    from {{ ref('int_external_footprint') }}
-    where granularity = 'country'
+        sum(value_number)                           as external_known_units
+    from {{ ref('int_external_evidence') }}
+    where metric = 'COUNTRY_UNITS'
+      and is_selected
     group by 1
 ),
 
+selected_brand_row as (
+    select merchant, source_url, as_of_period, source_kind
+    from {{ ref('int_external_evidence') }}
+    where seed_name = 'ext_brand_totals'
+      and is_selected
+    qualify row_number() over (
+        partition by merchant
+        order by iff(metric = 'BRAND_TOTAL_UNITS', 0, 1)
+    ) = 1
+),
+
 totals as (
-    select * from {{ ref('ext_brand_totals') }}
+    select t.*, s.source_kind as selected_source_kind
+    from {{ ref('ext_brand_totals') }} t
+    join selected_brand_row s
+        on s.merchant = t.merchant
+       and s.source_url = t.source_url
+       and s.as_of_period = t.as_of_period
+),
+
+coverage as (
+    select * from {{ ref('int_country_set_coverage') }}
 )
 
 select
@@ -48,13 +81,30 @@ select
     coalesce(i.planet_stores_in_open_opp, 0)                                    as planet_stores_in_open_opp,
     ec.external_known_countries,
     ec.external_known_units,
-    round(div0(i.planet_stores, t.brand_total_units) * 100, 1)                  as store_coverage_pct,
-    round(div0(i.planet_countries, t.brand_total_countries) * 100, 1)           as country_coverage_pct,
-    greatest(coalesce(t.brand_total_countries, 0) - coalesce(i.planet_countries, 0), 0) as country_whitespace_count,
+    cast(null as number(38, 1))                                                 as store_coverage_pct,
+    c.country_coverage_pct,
+    c.country_whitespace_count,
     t.source_name                                                               as brand_source_name,
     t.source_url                                                                as brand_source_url,
     t.as_of_period                                                              as brand_as_of_period,
-    t.source_tier                                                               as brand_source_tier
+    t.source_tier                                                               as brand_source_tier,
+    -- v2 contract columns ---------------------------------------------------
+    coalesce(i.planet_stores, 0)                                                as active_payment_points,
+    'SOURCE_UID'                                                                as payment_point_grain,
+    'NOT_COMPARABLE_PAYMENT_POINTS_VS_PHYSICAL_UNITS'                           as store_coverage_status,
+    c.country_coverage_status,
+    c.country_list_status,
+    c.country_list_review_state,
+    c.listed_unserved_country_count,
+    c.served_countries_not_in_list,
+    c.served_exceeds_published_countries,
+    t.units_qualifier                                                           as brand_units_qualifier,
+    t.countries_qualifier                                                       as brand_countries_qualifier,
+    t.country_definition                                                        as brand_country_definition,
+    c.brand_units_admissibility,
+    c.brand_countries_admissibility,
+    t.selected_source_kind                                                      as brand_source_kind
 from totals t
 left join internal i on t.merchant = i.merchant
 left join ext_country ec on t.merchant = ec.merchant
+left join coverage c on t.merchant = c.merchant

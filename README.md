@@ -1,11 +1,12 @@
 # Footprint Cross-Sell - Option A
 
 A Streamlit dashboard and dbt pipeline for comparing Planet's internal footprint
-with sourced external brand footprints. It shows country gaps, operator leads,
-and estimated additional revenue at selected capture scenarios.
+with externally documented brand footprints. The Option A work separates observed
+data, illustrative revenue scenarios, and evidence-qualified opportunities. Missing
+evidence is not zero opportunity, and footprint coverage is not share of wallet.
 
-**Start here:** [Install and run the app](apps/streamlit/README.md). Both `dev` and
-`optionA` contain the current app and use the same commands below.
+**Start here:** [Install and run the app](apps/streamlit/README.md). Use the
+`optionA` branch for this work. The `dev` branch is intentionally not updated.
 
 ## Requirements
 
@@ -38,7 +39,7 @@ py -3.11 -m venv .venv
 & .\.venv\Scripts\python.exe -m pip check
 ```
 
-Use `--branch dev` instead to clone `dev`. If you already have the repository and
+If you already have the `optionA` repository and
 `.venv`, do not clone or recreate them: start at the two install commands and the
 `pip check` command from the repository root. If an existing uv-created venv
 reports `No module named pip`, first run:
@@ -58,15 +59,17 @@ such as `EHJCFME-DS90480`, use that exact connection name instead.
 
 From the **repository root**, paste the following as **one complete line**.
 Replace `footprint-local` with your configured connection name; keep the semicolons.
+Port **8510** keeps this app separate from other local dashboards. If it is occupied,
+choose another free port in both the command and browser URL; do not stop other apps.
 
 ```powershell
-$env:SNOWFLAKE_DEFAULT_CONNECTION_NAME="footprint-local"; Set-Location ".\apps\streamlit"; & "..\..\.venv\Scripts\python.exe" -m streamlit run ".\streamlit_app.py" --server.address 127.0.0.1 --server.port 8501 --server.headless true
+$project=(Get-Location).Path; $env:SNOWFLAKE_DEFAULT_CONNECTION_NAME="footprint-local"; Set-Location "$project\apps\streamlit"; & "$project\.venv\Scripts\python.exe" -m streamlit run "$project\apps\streamlit\streamlit_app.py" --server.address 127.0.0.1 --server.port 8510 --server.headless true
 ```
 
 Wait for the startup message, leave the terminal running, then open
-**http://127.0.0.1:8501** in your browser. Complete the Snowflake SSO sign-in when
+**http://127.0.0.1:8510** in your browser. Complete the Snowflake SSO sign-in when
 prompted. The app path is `apps/streamlit/streamlit_app.py`; the venv directory is
-`.venv` **with a leading dot**. Stop the server with `Ctrl+C` in its terminal.
+`.venv` **with a leading dot**. Opening the URL does not start the server.
 
 For macOS/Linux commands, updates, health checks, and troubleshooting, see the
 [full app guide](apps/streamlit/README.md).
@@ -81,9 +84,9 @@ From the repository root, after installing requirements:
 ```
 
 The tests use explicitly synthetic fixtures, never live merchant data. They
-exercise the actual app's rendering, filters, capture scenarios, optional
-briefings, and error states. They do not open Snowflake sessions or generate AI
-briefings. Passing them is **not** a verification of source figures or database
+exercise the actual app's rendering, filters, separate scenarios, chat contracts,
+and error states. They do not open Snowflake sessions or generate AI
+responses. Passing them is **not** a verification of source figures or database
 permissions.
 
 ## Data and scope
@@ -94,18 +97,66 @@ The current research scope is nine merchants:
 - Hospitality: Accor, Marriott, Four Seasons.
 - Retail: Luxottica, Dolce & Gabbana, Subdued.
 
-The default data location is `DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT`. The app
-requires `MART_FOOTPRINT_COVERAGE`, `MART_COUNTRY_WHITESPACE`, and
-`MART_OPERATOR_OPPORTUNITIES`. `MART_MERCHANT_NARRATIVES` is optional; if it is
-unavailable, the other tabs still work. Database/schema overrides are documented
-in the app guide.
+The default data location is `DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT` (legacy).
+The isolated candidate at `DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPTA` supplies
+`MART_RUN_CONTEXT`, `MART_STEERING_SUMMARY`, `MART_VALUE_LEDGER`, and
+`MART_EVIDENCE_READINESS`. The app rejects mixed candidate versions and clearly
+labels the legacy fallback; static merchant narratives are no longer loaded.
+Database/schema overrides are documented in the app guide.
 
-The revenue figures are **planning estimates**, not booked revenue or forecasts:
-unserved units multiplied by Planet's per-store benchmark and a capture scenario.
-Country-level estimates need sourced country counts. Internal terminal/location
-counts are not necessarily comparable to published stores or hotel properties.
-Source links and reporting periods support review; their presence alone does not
-prove a figure has been independently verified.
+The legacy revenue calculation is **illustrative**, not a forecast or a guaranteed
+minimum: a reported footprint gap multiplied by a historical per-UID revenue rate
+and an assumed capture fraction. Those inputs do not establish physical-site
+comparability, commercial addressability, or country/product benchmark validity.
+Internal payment points must not be presented as shops or hotel properties without
+a verified mapping. Source URLs alone do not prove the underlying claims.
+
+### What makes an estimate defensible
+
+- Match customer, brand/group/operator, country, product, unit type and period.
+- Reconcile revenue definitions, currency, refunds/rebates and complete months.
+- Use independently verified site-month exposure, including documented zero revenue;
+  do not interpret missing data as zero.
+- Admit only reviewed Option A assertions: official brand publications and approved
+  public registers. Keep secondary compilations quarantined and visibly separate.
+- Establish product/country availability, contract constraints, comparable benchmark
+  support, approved capture/rollout assumptions, and non-overlapping opportunities.
+- Preserve the calculation inputs, source dates, approvals, snapshot and policy version.
+
+The annual scenario is eligible additional site-product opportunities multiplied
+by comparable annual revenue and an approved capture assumption. First-year revenue
+also depends on the monthly rollout and exposure; it is a different measure.
+Software tests cannot replace Finance and commercial review of those inputs.
+
+The current observed-revenue summary can still omit a served country whose feed
+has no matching revenue rows. It is explicitly unreconciled, not proof of complete
+merchant revenue. `INT_BENCHMARK_V2` exposes the country/product missing-feed
+diagnostics; they must be reconciled before Finance approval. The read-only
+[`candidate_reconciliation.sql`](sql/agent/candidate_reconciliation.sql) compares
+frozen and current illustrative inputs without treating withheld value as zero.
+
+**Share of wallet** requires a matching customer-wide eligible payment-volume
+denominator across providers. Neither store counts nor the capture setting supplies
+that denominator. An unavailable wallet measure must stay unavailable.
+
+### Commercial initiatives and what they mean
+
+- **New-country expansion:** investigate a documented brand country with no observed
+  active Planet payment point. Product availability and the contracting entity still
+  need verification.
+- **Deeper country penetration:** investigate additional eligible physical sites in
+  an already-served country. Subtracting payment UIDs from stores is not a valid
+  physical-site gap; the legacy calculation remains illustrative.
+- **Win-back:** investigate a previously served country or site. Name-based inactive
+  flags are leads, not proof that a customer relationship ended.
+- **Operator-led outreach:** identify the franchisee, concession operator or hotel
+  manager that could make the buying decision. It is a route to the same opportunity,
+  not a separate amount to add to country revenue.
+- **Existing-site product cross-sell:** a distinct opportunity that needs product-level
+  adoption, eligibility and overlap checks. It is excluded from this footprint
+  headline until those inputs and initiative boundaries are approved.
+- **Wallet expansion:** requires customer-wide payment volumes across providers.
+  It cannot be sized from footprint counts or an assumed capture percentage.
 
 ## Repository layout
 
@@ -122,24 +173,86 @@ sql/                           Setup and optional Snowflake feature scripts
 `docs/` and `external-docs/` are deliberately **local-only and git-ignored**.
 They are not required to install, run, or test the app. Do not force-add them,
 local connection files, credentials, build outputs, or `.venv` to Git.
+Live revenue exports, site mappings, evaluation ground truth, and chat traces are
+private artifacts; never commit them to this public repository. Test fixtures must
+be clearly synthetic. Prefer approved in-account storage for reproducible evidence.
 
 ## Pipeline and deployment are separate
 
-The app reads already-built tables; it does not build dbt models, research new
-merchants, or call an AI model when someone opens a tab. A data owner must build
-the Option A pipeline if the marts are absent. dbt development uses separate
-tooling and connection configuration; do not install it into the app venv just
-to view the dashboard.
+The dashboard reads already-built tables; it does not research new merchants or
+rebuild dbt models when filters change. Conversational questions, when an authorized
+Cortex Agent is configured, are separate model calls with their own access and cost.
+A missing agent must not be replaced by fabricated chat responses. See the app guide
+for supported connection paths and current integration prerequisites.
+
+Candidate builds must use an explicitly isolated Snowflake target, not the shared
+`CROSSSELL_FOOTPRINT` schema. Git branch isolation does not isolate database writes.
+The approved candidate location for this work is
+`DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPTA`. Inspect the dbt manifest/target and
+pass isolation checks before building; keep live deployment separate from Git push.
+dbt development uses separate tooling and connection configuration; do not install
+it into the app venv merely to view the dashboard.
+
+To read the candidate rather than the shared legacy marts, set these variables
+in the same PowerShell terminal **before** the app launch command:
+
+```powershell
+$env:FOOTPRINT_DB="DEV_PRESENTATION_AAB"
+$env:FOOTPRINT_SCHEMA="CROSSSELL_FOOTPRINT_OPTA"
+```
+
+These settings select existing data; they do not build or approve it. Configure
+`FOOTPRINT_AGENT_FQN` only after the candidate agent has been deployed and its local
+connection has passed a live test. Missing qualified amounts mean the required
+evidence is unavailable, not that the commercial opportunity is zero.
+
+The isolated candidate agent was locally tested for this release. To enable it
+against the candidate marts, set these before launching:
+
+```powershell
+$env:FOOTPRINT_AGENT_FQN="DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPTA.AGENT_FOOTPRINT_ANALYST"
+$env:FOOTPRINT_AGENT_VERSION='VERSION$1'
+```
+
+The single quotes around `VERSION$1` matter in PowerShell. These object names are
+specific to this account; they are not provisioned by installing the app. See the
+[agent runbook](sql/agent/README.md) for scope, deployment and test limitations.
 
 The source registry gates which acquisition adapters are enabled. Provenance
 validation checks required citation fields, not the truth of the cited claims.
 See the [discovery helper guide](agent/option_a_discovery/README.md).
 
-Existing GitHub workflows retain their current triggers: PR checks target
-`main`; deployment targets `main` and version tags `v*`. Pushing `dev` or
-`optionA` does not deploy the app or rebuild Snowflake data. PR checks include
-local app installation/tests and public README checks; database-related jobs
-still require repository-managed Snowflake authentication.
+### Expanding after the nine-merchant pilot
+
+Keep merchant definitions and evidence in metadata, not dashboard conditionals.
+Before adding the next merchants, resolve source-native identity, physical-site
+exposure and comparable product-country economics for the current nine. Measure
+candidate build time, query scans and evidence-review effort first; none is proven
+to scale linearly to 100 merchants. Reuse reviewed evidence, rebuild only affected
+models where appropriate, and keep live AI calls out of routine dashboard refreshes.
+
+GitHub checks run on relevant pushes and pull requests to `optionA`, without
+Snowflake credentials, data builds or AI calls. The existing warehouse catalog
+compile job remains limited to pull requests targeting `main`. Deployment retains
+its existing `main`/`v*` triggers; pushing `optionA` does not deploy or rebuild
+Snowflake data. Release this work with an explicit `optionA:optionA` refspec and
+verify the remote `dev` revision is unchanged. Never push all branches or force-push.
+
+The offline candidate parse uses **dbt Fusion 2.0.0-preview.176**, matching the
+local candidate engine. CI checks the downloaded release checksum, verifies every
+model/seed/snapshot resolves to the candidate schema, and rejects enabled narrative
+generation, hooks or grant configuration. Candidate customer/revenue inputs must
+resolve to the frozen `BASELINE_V0_CCL_CUSTOMER` and `BASELINE_V0_CCL_REVENUE` clones.
+The standalone check is:
+
+```powershell
+& .\.venv\Scripts\python.exe .github/scripts/check_candidate_manifest.py transform/target/manifest.json
+```
+
+Run it on the manifest produced by the candidate parse, not an older build. A
+successful parse or guard check is not a warehouse build or verification of source
+values. The baseline clones must already exist in the approved schema before a
+candidate build; the app and CI do not create them.
 
 Local installation does not configure a hosted Streamlit deployment. The
 [app guide](apps/streamlit/README.md#snowflake-hosted-deployment) explains the

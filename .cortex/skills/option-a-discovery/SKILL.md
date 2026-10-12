@@ -53,13 +53,16 @@ Retail: Luxottica · Dolce & Gabbana · Subdued
 
 ## Tools you may use
 - `web_search` / `web_fetch` — to locate and read Tier-A filings/directories and
-  Tier-B register pages. Prefer primary sources; if you cite a secondary source
-  (e.g. a compiler of a brand's disclosures), tier it B and link the page.
+  public-register pages. Secondary press/compilations are quarantined research
+  leads only, never admissible Option A assertions and never relabelled as registers.
+  Operator-published facts apply only to that operator's own scope. An official
+  domain proves publisher identity, not claim correctness or list completeness.
 - `bash` — for the SEC EDGAR JSON API (`https://data.sec.gov/...`, requires a
   descriptive `User-Agent`) and the Companies House API
   (`https://api.company-information.service.gov.uk/`, HTTP Basic with an API key).
   Resolve secrets via the cortex secret store — never hardcode:
-  `cortex secret list`, then `KEY="<storeKey>" curl ...`.
+  `cortex secret list`, then inject the stored key through the tool's `secret_env`.
+  Never put a secret value in a command, file, prompt or output.
 - `read` / `write` — to read current seeds and write the candidate/merged CSVs.
 - The validator and merge scripts in `agent/option_a_discovery/`.
 
@@ -86,14 +89,27 @@ do Tier-A filing research with web_fetch; note the register steps you skipped.
    (see `agent/option_a_discovery/sources.yml` for the per-merchant playbook and
    the exact schemas).
 5. **Validate**: run `python agent/option_a_discovery/validate_candidates.py
-   --schema <country_units|brand_totals|operator_map> <candidates.csv>`.
-   Fix or drop every row it rejects. Do not proceed with failures.
+   --mode history --schema <country_units|brand_totals|operator_map> <candidates.csv>`
+   for structural draft checks. This does not approve claims or resolve URLs.
+   Before promotion, an independent human verifies each source body, unit/scope,
+   as-of basis and qualifier, and supplies a private approved review record bound
+   to the exact candidate CSV SHA256 (see the helper README). Do not invent an
+   approval. Retrieval dates and search snippets do not establish dated facts.
 6. **Merge**: run `python agent/option_a_discovery/merge_seed.py --schema <...>
-   --candidates <candidates.csv> --seed transform/seeds/<seed>.csv` to produce the
-   updated seed. Review the printed diff.
+   --candidates <candidates.csv> --seed transform/seeds/<seed>.csv
+   --review-file <private-review.json> --dry-run` first. The merge runs strict
+   promotion validation itself; no provenance backfill or duplicate keys. Remove
+   `--dry-run` only when the review and authorized target are confirmed.
 7. **Open a PR** with: the updated seed(s), a short note per merchant on what
    changed and why, and the list of source_urls. Title: `data(option-a): refresh
-   <merchant(s)> footprint <as_of>`. The PR is where provenance is human-verified.
+   <merchant(s)> footprint <as_of>`. Follow explicit branch authorization; never
+   assume `dev` or production is a permitted destination.
+
+## Stopping points
+- New evidence remains a candidate until independent human approval.
+- New acquisition sources, paid access, scraping and warehouse writes are outside
+  this skill's authorization. Do not promote sources just to fill a missing value.
+- Repository commits, PRs and pushes require explicit user authorization.
 
 ## Extending to Option B/C (future, when licensed)
 When Legal + licence land: flip the relevant row in `external_source_registry.csv`

@@ -21,6 +21,31 @@ vars:
   # sign-off; the matching adapter model + registry row activate automatically.
   enabled_source_tiers: ['A']
 
+  # --- Option A v2 evidence contract (models tagged footprint_v2) -------------
+  # Candidate isolation: these targets may write ONLY to the allow-listed
+  # DATABASE.SCHEMA below (macros/footprint_candidate_guard.sql). dev/uat/prod
+  # routing is unchanged.
+  footprint_candidate_targets: ['opta']
+  footprint_candidate_allowlist: ['DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPTA']
+  footprint_contract_version: 'footprint-v2.0'
+  footprint_policy_version: 'opta-policy-v1-draft'
+  # Pin a published snapshot id for a release run; default 'UNPINNED-<invocation_id>'.
+  footprint_snapshot_id: null
+  # Human gate decisions are supplied at run time via --vars, never inferred
+  # (format: macros/footprint_contract.sql). Empty = every human gate UNKNOWN.
+  footprint_policy_approvals: []
+  # No staleness policy is approved yet, so freshness gates stay UNKNOWN until
+  # an owner sets these (months).
+  evidence_max_age_months: null
+  revenue_max_staleness_months: null
+  # Candidate builds never call AI_COMPLETE unless explicitly switched on.
+  enable_ai_narratives_in_candidate: false
+
+# Candidate runs re-check every node location before any SQL executes; renders
+# nothing (no statement) for dev / uat / prod.
+on-run-start:
+  - "{{ footprint_candidate_run_guard() }}"
+
 models:
   footprint_crosssell:
     staging:
@@ -63,6 +88,7 @@ seeds:
     external_source_registry:
       +column_types:
         enabled: boolean
+        qualifies_for_sizing: boolean
     dim_country_region:
       +column_types:
         iso2: varchar
@@ -71,6 +97,5 @@ seeds:
         pattern: varchar
         country_scope: varchar
 
-snapshots:
-  footprint_crosssell:
-    +target_schema: crosssell_footprint
+# Snapshot schema routing lives in the snapshot config (generate_schema_name),
+# so candidate targets cannot fall back to the shared schema.

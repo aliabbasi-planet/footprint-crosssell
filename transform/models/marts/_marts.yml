@@ -2,15 +2,32 @@ version: 2
 
 models:
   - name: mart_footprint_coverage
-    description: "Portfolio coverage per merchant: Planet served stores/countries vs brand published totals, with coverage ratios and brand source."
+    description: >
+      Portfolio coverage per merchant: Planet payment points/countries vs the
+      selected brand-published totals, with brand source. store_coverage_pct is
+      NULL (payment points are not physical units); country_coverage_pct and
+      country_whitespace_count are set-based and NULL unless the brand country list
+      is complete and admissible (country_coverage_status explains every NULL).
     columns:
       - name: merchant
         data_tests: [not_null, unique]
       - name: brand_source_url
         data_tests: [not_null]
+      - name: country_coverage_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['SUPPORTED_COMPLETE_LIST_REVIEWED',
+                         'NOT_AVAILABLE_PARTIAL_LIST', 'NOT_AVAILABLE_QUARANTINED_LIST',
+                         'NOT_AVAILABLE_NO_LIST', 'NOT_COMPARABLE_SCOPE']
 
   - name: mart_country_whitespace
-    description: "Per merchant x country white-space, valued with Planet's own per-store economics at 100%/25%/10% capture. Every row carries its external source."
+    description: >
+      LEGACY ILLUSTRATIVE scenario per merchant x country (scenario_status
+      ILLUSTRATIVE_LEGACY, qualification_status WITHHELD): published units minus
+      payment points, valued with revenue per reporting UID at 100%/25%/10% capture.
+      Not a forecast, floor or qualified estimate. Every row carries its single
+      selected external source and economic_opportunity_id.
     columns:
       - name: merchant
         data_tests: [not_null]
@@ -18,6 +35,8 @@ models:
         data_tests: [not_null]
       - name: source_url
         data_tests: [not_null]
+      - name: economic_opportunity_id
+        data_tests: [not_null, unique]
       - name: gap_kind
         description: "DEPTH = Planet active in the country; WIN_BACK = only decommissioned terminals; NEW_COUNTRY = never served."
         data_tests:
@@ -26,19 +45,32 @@ models:
                 values: ['DEPTH', 'WIN_BACK', 'NEW_COUNTRY']
 
   - name: mart_operator_opportunities
-    description: "Actionable ranked list: operator x merchant x country, with existing-relationship flag, un-served gap, and conservative value."
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['merchant', 'country', 'operator_name']
+    description: >
+      Ranked operator x merchant x country list. Each row REFERENCES one economic
+      opportunity (economic_opportunity_id); est_gap_value_25pct_eur repeats the
+      legacy illustrative country value and is NON_ADDITIVE. Relationship flags are
+      uncorroborated seed entries (relationship_evidence_status).
     columns:
       - name: merchant
         data_tests: [not_null]
       - name: operator_name
         data_tests: [not_null]
+      - name: value_additivity
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['NON_ADDITIVE_REFERENCE']
       - name: opportunity_type
         data_tests:
           - accepted_values:
               arguments:
                 values:
                   ['EXPAND_EXISTING_RELATIONSHIP', 'WARM_INTRO_EXISTING_OPERATOR', 'PORTFOLIO_RELATIONSHIP',
-                   'KNOWN_COUNTRY_NEW_OPERATOR', 'NEW_OPERATOR_NEW_COUNTRY']
+                   'KNOWN_COUNTRY_NEW_OPERATOR', 'NEW_OPERATOR_NEW_COUNTRY', 'RELATIONSHIP_UNKNOWN']
       - name: gap_status
         description: "OPEN_GAP = sourced un-served units; FULLY_COVERED = no gap; UNSIZED = brand country count not yet sourced (discovery task); PORTFOLIO = global relationship row."
         data_tests:
@@ -49,7 +81,116 @@ models:
         data_tests: [not_null, unique]
 
   - name: mart_merchant_narratives
-    description: "Grounded AI_COMPLETE commercial briefing per merchant, fed only computed facts (no fabrication)."
+    description: >
+      LEGACY pre-generated AI_COMPLETE briefing per merchant over the legacy marts
+      (illustrative 25% scenario). Not regenerated against the v2 ledger; skipped in
+      candidate builds unless enable_ai_narratives_in_candidate is true. No v2 model
+      may depend on it (tests/assert_v2_no_llm_upstream.sql).
     columns:
       - name: merchant
         data_tests: [not_null, unique]
+
+  # --------------------------------------------------------------------------
+  # Contract footprint-v2.0 (tag footprint_v2). Built by the isolated candidate
+  # target only until a release is approved. Never sum across scenario_id,
+  # output_class, snapshot_id or policy_version.
+  # --------------------------------------------------------------------------
+  - name: mart_run_context
+    description: >
+      One row per v2 build: contract / snapshot / policy versions, target, revenue
+      common window and data-through, evidence counts and ledger counts. The app
+      probes it to choose v2 vs legacy mode.
+    columns:
+      - name: snapshot_id
+        data_tests: [not_null, unique]
+
+  - name: mart_evidence_readiness
+    description: >
+      9 merchants x 13 gates with PASS / FAIL / UNKNOWN / NOT_APPLICABLE, reason,
+      evidence reference, reviewer role and decision date, owner and next action.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['merchant', 'gate_id']
+    columns:
+      - name: merchant
+        data_tests: [not_null]
+      - name: gate_id
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['MERCHANT_SCOPE', 'SOURCE_ADMISSIBILITY', 'EVIDENCE_REVIEW', 'EVIDENCE_FRESHNESS',
+                         'COUNTRY_LIST_COMPLETENESS', 'PHYSICAL_SITE_GRAIN', 'FINANCE_RECONCILIATION',
+                         'REVENUE_FRESHNESS', 'REVENUE_ATTRIBUTION', 'COMMERCIAL_ELIGIBILITY',
+                         'BENCHMARK_SUPPORT', 'ASSUMPTION_APPROVAL', 'WALLET_DENOMINATOR']
+      - name: gate_kind
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['COMPUTED', 'HUMAN_APPROVAL']
+      - name: gate_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['PASS', 'FAIL', 'UNKNOWN', 'NOT_APPLICABLE']
+
+  - name: mart_value_ledger
+    description: >
+      One row per deduplicated economic opportunity (merchant x country x
+      FOOTPRINT_EXPANSION x ALL_PRODUCTS) x scenario. Legacy 10/25/100% scenarios
+      are ILLUSTRATIVE; qualified_v1 qualifies only when every mandatory gate is
+      PASS and the value is computable, otherwise WITHHELD with NULL value.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['economic_opportunity_id', 'scenario_id', 'snapshot_id', 'policy_version']
+    columns:
+      - name: ledger_row_id
+        data_tests: [not_null, unique]
+      - name: economic_opportunity_id
+        data_tests: [not_null]
+      - name: scenario_id
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['legacy_v0_capture_10', 'legacy_v0_capture_25', 'legacy_v0_capture_100', 'qualified_v1']
+      - name: output_class
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['ILLUSTRATIVE', 'QUALIFIED_SCENARIO', 'WITHHELD']
+      - name: qualification_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['QUALIFIED', 'WITHHELD', 'NOT_APPLICABLE']
+      - name: opportunity_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['NEW_COUNTRY', 'WIN_BACK', 'DEPTH']
+
+  - name: mart_steering_summary
+    description: >
+      Exactly one row per PoC merchant (all nine). Observed revenue, qualified
+      values, the illustrative legacy scenario and share of wallet are separate
+      columns that are never added together.
+    columns:
+      - name: merchant
+        data_tests: [not_null, unique]
+      - name: qualified_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['NO_SUPPORTED_TOTAL_YET', 'QUALIFIED_PARTIAL', 'QUALIFIED_ALL_LEDGER_OPPORTUNITIES']
+      - name: observed_revenue_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['OBSERVED_UNRECONCILED', 'OBSERVED_RECONCILED', 'OBSERVED_INCOMPLETE_WINDOW', 'NOT_OBSERVED']
+      - name: share_of_wallet_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['NOT_AVAILABLE_NO_WALLET_DENOMINATOR']

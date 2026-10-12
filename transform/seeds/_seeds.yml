@@ -35,8 +35,11 @@ seeds:
   - name: external_source_registry
     description: >
       Licence/compliance gate. One row per external data source with its
-      option_tier (A-E), data_category, enabled flag, and the licence/approval it
-      needs. int_external_footprint only admits rows whose source is enabled.
+      option_tier (acquisition option A-E), data_category, enabled flag, and the
+      licence/approval it needs. int_external_footprint only admits rows whose
+      source is enabled. qualifies_for_sizing=false marks sources that may be
+      stored as quarantined research leads (opt_a_secondary_leads) but can never
+      feed a qualified figure.
     columns:
       - name: source_id
         data_tests: [not_null, unique]
@@ -47,12 +50,73 @@ seeds:
                 values: ['A', 'B', 'C', 'D', 'E']
       - name: enabled
         data_tests: [not_null]
+      - name: qualifies_for_sizing
+        data_tests: [not_null]
 
-  - name: ext_brand_totals
-    description: "Brand-published global footprint totals per merchant, with source + as-of."
+  - name: source_publisher_policy
+    description: >
+      Publisher policy (known metadata) used to check every external row:
+      URL host suffix -> publisher kind, the merchant it is primary for ('*' for
+      registers), the source kinds a row may declare for it, and the admissibility
+      it earns. Unknown hosts are REQUIRES_REVIEW; compilations and press are
+      QUARANTINED_SECONDARY; a secondary host declared as a primary kind is
+      INADMISSIBLE_MISLABELED (macros/footprint_evidence.sql and
+      agent/option_a_discovery/validate_candidates.py apply the same rules).
+    columns:
+      - name: domain
+        data_tests: [not_null, unique]
+      - name: merchant_scope
+        data_tests: [not_null]
+      - name: allowed_declared_kinds
+        data_tests: [not_null]
+      - name: admissibility_if_matched
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['ADMISSIBLE_PRIMARY', 'ADMISSIBLE_REGISTER', 'OPERATOR_SCOPE_ONLY',
+                         'REQUIRES_REVIEW', 'QUARANTINED_SECONDARY']
+
+  - name: merchant_scope
+    description: >
+      Scope contract for the nine PoC merchants: the brand / group / operator
+      boundary each merchant row means, the known boundary questions, and whether
+      the scope is still ambiguous. Drives the all-nine steering and readiness
+      marts; MERCHANT_SCOPE stays UNKNOWN until an owner approves it.
     columns:
       - name: merchant
-        data_tests: [not_null, unique]
+        data_tests:
+          - not_null
+          - unique
+          - accepted_values:
+              arguments:
+                values: ['Starbucks', 'SSP', 'Burger King / King Foods', 'Accor', 'Marriott',
+                         'Four Seasons', 'Luxottica', 'Dolce & Gabbana', 'Subdued']
+      - name: scope_level
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['BRAND', 'GROUP', 'OPERATOR', 'MIXED']
+      - name: scope_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['AMBIGUOUS', 'DEFINED_PENDING_APPROVAL']
+
+  - name: ext_brand_totals
+    description: >
+      Brand-published global footprint totals per merchant, with source + as-of.
+      One row per publication (merchant x source_url x as_of_period) so older or
+      quarantined assertions are kept as history; int_external_evidence selects
+      one applicable row. Qualifiers keep lower-bound / approximate figures
+      ("more than 110 countries") from being read as exact, and
+      country_definition keeps "markets" distinct from countries.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['merchant', 'source_url', 'as_of_period']
+    columns:
+      - name: merchant
+        data_tests: [not_null]
       - name: source_url
         data_tests: [not_null]
       - name: as_of_period
@@ -62,9 +126,50 @@ seeds:
           - accepted_values:
               arguments:
                 values: ['A', 'B', 'C']
+      - name: units_qualifier
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['AS_PUBLISHED', 'LOWER_BOUND', 'APPROXIMATE']
+      - name: countries_qualifier
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['AS_PUBLISHED', 'LOWER_BOUND', 'APPROXIMATE']
+      - name: country_definition
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['COUNTRIES', 'MARKETS', 'COUNTRIES_AND_TERRITORIES', 'UNSTATED']
+      - name: source_kind
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['BRAND_FILING', 'BRAND_PRESS', 'BRAND_DIRECTORY', 'PUBLIC_REGISTER',
+                         'OPERATOR_PUBLISHED', 'COUNTERPARTY_PRESS', 'THIRD_PARTY_COMPILATION',
+                         'THIRD_PARTY_PRESS', 'LICENSED_POI']
+      - name: review_state
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['UNREVIEWED', 'APPROVED', 'REJECTED']
+      - name: as_of_basis
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['PERIOD_END', 'PUBLICATION_DATE', 'RETRIEVAL_DATE', 'UNSTATED']
 
   - name: ext_country_units
-    description: "Per-country brand-published unit counts, with source + as-of (Option A)."
+    description: >
+      Per-country (or explicitly regional) brand unit counts with source + as-of.
+      One row per assertion (merchant x country x source_url x as_of_period);
+      regional rows (granularity = region) never become country values.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['merchant', 'country', 'source_url', 'as_of_period']
     columns:
       - name: merchant
         data_tests: [not_null]
@@ -76,9 +181,42 @@ seeds:
         data_tests: [not_null]
       - name: as_of_period
         data_tests: [not_null]
+      - name: granularity
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['country', 'region']
+      - name: value_qualifier
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['AS_PUBLISHED', 'LOWER_BOUND', 'APPROXIMATE']
+      - name: source_kind
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['BRAND_FILING', 'BRAND_PRESS', 'BRAND_DIRECTORY', 'PUBLIC_REGISTER',
+                         'OPERATOR_PUBLISHED', 'COUNTERPARTY_PRESS', 'THIRD_PARTY_COMPILATION',
+                         'THIRD_PARTY_PRESS', 'LICENSED_POI']
+      - name: review_state
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['UNREVIEWED', 'APPROVED', 'REJECTED']
+      - name: as_of_basis
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['PERIOD_END', 'PUBLICATION_DATE', 'RETRIEVAL_DATE', 'UNSTATED']
 
   - name: ext_operator_map
-    description: "Who operates each brand per country + whether Planet already has that relationship."
+    description: >
+      Who operates each brand per country, with source + as-of.
+      planet_existing_relationship is a legacy hand-entered flag that has never
+      been corroborated against internal data (labelled UNCORROBORATED_SEED_FLAG
+      downstream); new research candidates must leave it blank.
     columns:
       - name: merchant
         data_tests: [not_null]
@@ -88,6 +226,25 @@ seeds:
         data_tests: [not_null]
       - name: source_url
         data_tests: [not_null]
+      - name: source_kind
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['BRAND_FILING', 'BRAND_PRESS', 'BRAND_DIRECTORY', 'PUBLIC_REGISTER',
+                         'OPERATOR_PUBLISHED', 'COUNTERPARTY_PRESS', 'THIRD_PARTY_COMPILATION',
+                         'THIRD_PARTY_PRESS', 'LICENSED_POI']
+      - name: review_state
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['UNREVIEWED', 'APPROVED', 'REJECTED']
+      - name: as_of_basis
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['PERIOD_END', 'PUBLICATION_DATE', 'RETRIEVAL_DATE', 'UNSTATED']
 
   - name: dim_country_region
     description: "Canonical country -> ISO2 + region, for normalisation and regional roll-ups."

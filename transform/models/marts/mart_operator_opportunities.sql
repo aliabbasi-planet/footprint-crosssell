@@ -1,7 +1,6 @@
--- The actionable output: for each brand x country, WHO operates it, whether
--- Planet already has that relationship (here or elsewhere), the un-served unit
--- gap, and a conservative (25%-capture) value — ranked so warm, winnable plays
--- surface first.
+-- Historical operator leads and non-additive illustrative country references.
+-- Relationship flags are uncorroborated and 25% capture is an assumption, not a
+-- conservative forecast or evidence of win probability.
 --
 -- Warmth is assessed at OPERATOR level: if Planet already serves an operator in
 -- one country (e.g. AmRest in Germany), that operator's other markets (Poland,
@@ -10,17 +9,33 @@
 -- gap_status keeps "unknown" distinct from "zero": where the brand's
 -- per-country count is not yet sourced, the gap is UNSIZED (a task for the
 -- Option A discovery agent), never silently 0.
+--
+-- Contract footprint-v2.0: an operator row REFERENCES one economic opportunity
+-- (economic_opportunity_id, shared with mart_country_whitespace and
+-- mart_value_ledger); it is never an additional revenue stream.
+-- est_gap_value_25pct_eur repeats the country's legacy illustrative value and is
+-- NON-ADDITIVE (value_additivity): totals come from the ledger over distinct
+-- economic_opportunity_id. planet_existing_relationship is a hand-entered seed
+-- flag, labelled UNCORROBORATED_SEED_FLAG until corroborated (warmth definition
+-- footprint-warmth-v1 = operator_is_planet_client; unknown is not cold, and
+-- warmth is not a win probability).
 with operators as (
     select
-        merchant,
-        country,
-        operator_name,
-        operator_role,
-        planet_existing_relationship,
-        evidence,
-        source_url,
-        as_of_period
-    from {{ ref('ext_option_a_operators') }}
+        o.merchant,
+        o.country,
+        o.operator_name,
+        o.operator_role,
+        o.planet_existing_relationship,
+        o.evidence,
+        o.source_kind,
+        o.source_url,
+        o.as_of_period
+    from {{ ref('ext_option_a_operators') }} o
+    join {{ ref('int_external_evidence') }} e
+        on e.metric = 'OPERATOR_OF_RECORD' and e.is_selected
+       and e.merchant = o.merchant and equal_null(e.country, o.country)
+       and e.operator_name = o.operator_name
+       and e.source_url = o.source_url and e.as_of_period = o.as_of_period
 ),
 
 -- Operators Planet already serves in at least one market.
@@ -34,10 +49,10 @@ warm_operators as (
 ),
 
 external_country as (
-    select merchant, country, sum(external_units) as external_units
-    from {{ ref('int_external_footprint') }}
-    where granularity = 'country'
-    group by 1, 2
+    select merchant, country, value_number as external_units
+    from {{ ref('int_external_evidence') }}
+    where metric = 'COUNTRY_UNITS'
+      and is_selected
 ),
 
 internal as (
@@ -68,6 +83,7 @@ joined as (
         (o.planet_existing_relationship or w.operator_name is not null) as operator_is_planet_client,
         w.served_in                                                      as operator_served_by_planet_in,
         o.evidence,
+        o.source_kind,
         o.source_url,
         o.as_of_period,
         ec.external_units,
@@ -117,18 +133,27 @@ select
         when country = 'GLOBAL'           then 'PORTFOLIO_RELATIONSHIP'
         when planet_existing_relationship then 'EXPAND_EXISTING_RELATIONSHIP'
         when operator_is_planet_client    then 'WARM_INTRO_EXISTING_OPERATOR'
+        when planet_existing_relationship is null then 'RELATIONSHIP_UNKNOWN'
         when internal_stores > 0          then 'KNOWN_COUNTRY_NEW_OPERATOR'
         else 'NEW_OPERATOR_NEW_COUNTRY'
     end                                                         as opportunity_type,
-    -- Winnable plays first (open or unsized gap), warm before cold, then by value.
+    -- Historical lead ordering, not a calibrated win-probability ranking.
     row_number() over (
         order by
             case gap_status when 'OPEN_GAP' then 0 when 'UNSIZED' then 1 else 2 end,
             iff(operator_is_planet_client, 0, 1),
             coalesce(est_gap_value_25pct_eur, 0) desc,
-            merchant, country
+            merchant, country, operator_name, source_url, as_of_period
     )                                                           as priority_rank,
     evidence,
     source_url,
-    as_of_period
+    as_of_period,
+    -- v2 contract columns ---------------------------------------------------
+    iff(country = 'GLOBAL', null, {{ footprint_economic_opportunity_id('merchant', 'country') }})
+                                                                as economic_opportunity_id,
+    'NON_ADDITIVE_REFERENCE'                                    as value_additivity,
+    iff(planet_existing_relationship is null, 'NOT_RECORDED', 'UNCORROBORATED_SEED_FLAG')
+                                                                as relationship_evidence_status,
+    'footprint-warmth-v1'                                       as warmth_definition_version,
+    source_kind
 from classified

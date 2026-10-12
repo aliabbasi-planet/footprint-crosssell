@@ -1,0 +1,331 @@
+"""Unit tests for the Streamlit-free helpers; every record is synthetic test data."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+import pandas as pd
+
+APP_DIR = Path(__file__).resolve().parents[1]
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+from lib import context as ui  # noqa: E402
+from lib import data  # noqa: E402
+from lib import metrics as m  # noqa: E402
+
+
+def ledger(rows):
+    base = {"snapshot_id": "s1", "policy_version": "p1", "first_year_value_eur": None, "region": "R"}
+    return pd.DataFrame([{**base, **row} for row in rows])
+
+
+def opportunity(opportunity_id, merchant, country, scenario, status, value, **extra):
+    return {
+        "economic_opportunity_id": opportunity_id, "merchant": merchant, "country": country,
+        "scenario_id": scenario, "qualification_status": status, "annual_run_rate_value_eur": value, **extra,
+    }
+
+
+def fake_query(frames, executed):
+    def run(sql):
+        executed.append(sql)
+        table = sql.rsplit(".", 1)[-1]
+        if table not in frames:
+            raise RuntimeError("synthetic missing table")
+        return frames[table]
+    return run
+
+
+def v2_frames(*extra_ledger_rows):
+    pin = {"snapshot_id": "s1", "policy_version": "p1"}
+    rows = {
+        "MART_RUN_CONTEXT": [{**pin, "contract_version": "footprint-v2.0"}],
+        "MART_STEERING_SUMMARY": [{**pin, "merchant": f"Synthetic {index}"} for index in range(9)],
+        "MART_VALUE_LEDGER": [{**pin, "merchant": "A", "scenario_id": "qualified_v1"}, *extra_ledger_rows],
+        "MART_EVIDENCE_READINESS": [{**pin, "merchant": "A", "gate_id": "MERCHANT_SCOPE"}],
+    }
+    return {name: pd.DataFrame(values).rename(columns=str.upper) for name, values in rows.items()}
+
+
+class MetricsTests(unittest.TestCase):
+    def test_null_safe_sum_keeps_unknown_distinct_from_zero(self):
+        self.assertIsNone(m.null_safe_sum([None, float("nan")]))
+        self.assertIsNone(m.null_safe_sum([]))
+        self.assertEqual(m.null_safe_sum([None, 0]), 0.0)
+        self.assertEqual(m.null_safe_sum([1, None, "2"]), 3.0)
+
+    def test_formatting_renders_a_status_for_unknown_values(self):
+        self.assertEqual(m.fmt_eur(None, m.NO_SUPPORTED_TOTAL), "No supported total yet")
+        self.assertEqual(m.fmt_eur(0), "\u20ac0")
+        self.assertEqual(m.fmt_eur(1234.4), "\u20ac1,234")
+        self.assertEqual(m.fmt_count(float("nan")), "Not available")
+        self.assertEqual(m.coverage_text(None, "PARTIAL_LIST"), "PARTIAL_LIST")
+        self.assertEqual(m.coverage_text(50, "SUPPORTED_COMPLETE_LIST_REVIEWED"), "50.0% (SUPPORTED_COMPLETE_LIST_REVIEWED)")
+        self.assertEqual(m.coverage_text(115.4, None), "Not available")
+        self.assertEqual(m.coverage_text(50, "PARTIAL_LIST"), "PARTIAL_LIST")
+        self.assertEqual(m.coverage_text(115.4, "SUPPORTED_COMPLETE_LIST_REVIEWED"), "Not comparable (invalid coverage)")
+
+    def test_scenario_view_never_mixes_scenarios_and_dedupes_opportunities(self):
+        rows = ledger([
+            opportunity("a", "M", "C1", "qualified_v1", "WITHHELD", None),
+            opportunity("a", "M", "C1", "legacy_v0_capture_25", "NOT_APPLICABLE", 25.0),
+            opportunity("a", "M", "C1", "legacy_v0_capture_25", "NOT_APPLICABLE", 25.0),
+            opportunity("b", "M", "C2", "legacy_v0_capture_25", "NOT_APPLICABLE", 10.0),
+        ])
+        view, duplicates = m.scenario_view(rows, "legacy_v0_capture_25", {})
+        self.assertEqual(duplicates, 1)
+        head = m.scenario_headline(view, "legacy_v0_capture_25")
+        self.assertEqual((head["annual"], head["status"]), (35.0, "ILLUSTRATIVE_LEGACY_UNVALIDATED"))
+        qualified, _ = m.scenario_view(rows, "qualified_v1", {})
+        head = m.scenario_headline(qualified, "qualified_v1")
+        self.assertEqual((head["annual"], head["status"], head["counted"]), (None, "NO_SUPPORTED_TOTAL_YET", 0))
+
+    def test_rows_from_several_snapshots_are_refused(self):
+        rows = ledger([
+            opportunity("a", "M", "C1", "qualified_v1", "QUALIFIED", 1.0),
+            opportunity("b", "M", "C2", "qualified_v1", "QUALIFIED", 1.0, snapshot_id="s2"),
+        ])
+        with self.assertRaises(ValueError):
+            m.scenario_view(rows, "qualified_v1", {})
+
+    def test_conflicting_duplicate_opportunity_is_rejected(self):
+        rows = ledger([
+            opportunity("a", "M", "C1", "legacy_v0_capture_25", "NOT_APPLICABLE", 10),
+            opportunity("a", "M", "C1", "legacy_v0_capture_25", "NOT_APPLICABLE", 11),
+        ])
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            m.scenario_view(rows, "legacy_v0_capture_25", {})
+
+    def test_partial_qualified_subtotal_lists_included_and_withheld_scope(self):
+        rows = ledger([
+            opportunity("a", "M1", "C1", "qualified_v1", "QUALIFIED", 100.0),
+            opportunity("b", "M2", "C2", "qualified_v1", "WITHHELD", None),
+        ])
+        view, _ = m.scenario_view(rows, "qualified_v1", {})
+        head = m.scenario_headline(view, "qualified_v1")
+        self.assertEqual((head["annual"], head["status"]), (100.0, "QUALIFIED_PARTIAL"))
+        self.assertEqual((head["included"], head["excluded"]), (["M1 \u00b7 C1"], ["M2 \u00b7 C2"]))
+        self.assertIsNone(head["first_year"])
+        empty = m.scenario_headline(view.iloc[0:0], "qualified_v1")
+        self.assertEqual((empty["annual"], empty["status"]), (None, "NO_SUPPORTED_TOTAL_YET"))
+
+    def test_filters_report_dimensions_a_frame_cannot_honour(self):
+        frame = pd.DataFrame({"merchant": ["A", "B"]})
+        out, unapplied = m.apply_filters(frame, {"merchant": ["A"], "country": ["X"], "region": []})
+        self.assertEqual(out["merchant"].tolist(), ["A"])
+        self.assertEqual(unapplied, ["country"])
+
+    def test_summary_headline_is_partial_unless_every_merchant_fully_qualifies(self):
+        summary = pd.DataFrame({
+            "merchant": ["A", "B"],
+            "qualified_annual_value_eur": [None, None],
+            "qualified_first_year_value_eur": [None, None],
+            "qualified_status": ["NO_SUPPORTED_TOTAL_YET"] * 2,
+        })
+        self.assertEqual(m.summary_headline(summary)["status"], "NO_SUPPORTED_TOTAL_YET")
+        summary.loc[0, ["qualified_annual_value_eur", "qualified_status"]] = [5.0, "QUALIFIED_ALL_LEDGER_OPPORTUNITIES"]
+        head = m.summary_headline(summary)
+        self.assertEqual((head["annual"], head["status"]), (5.0, "QUALIFIED_PARTIAL"))
+        self.assertEqual((head["included"], head["excluded"]), (["A"], ["B"]))
+        summary.loc[1, "qualified_annual_value_eur"] = 9999
+        self.assertEqual(m.summary_headline(summary)["annual"], 5.0)
+
+    def test_withhold_figures_masks_every_quantity(self):
+        masked = m.withhold_figures("Value \u20ac1,234.5, 12% and 3 sites in 2026.")
+        self.assertNotRegex(masked, r"\d")
+        self.assertEqual(masked.count(m.FIGURE_WITHHELD), 4)
+        self.assertEqual(m.withhold_figures(None), "")
+
+    def test_written_quantity_prose_is_withheld(self):
+        text = "Potential value is eight point five million euros."
+        self.assertNotIn("eight point five", m.withhold_figures(text))
+        self.assertIn("withheld", m.withhold_figures(text))
+
+    def test_export_csv_leads_with_context_even_when_empty(self):
+        payload = m.export_csv(pd.DataFrame({"a": []}), {"snapshot_id": "s1", "filters": "merchant: A\nB"})
+        lines = payload.decode("utf-8").splitlines()
+        self.assertEqual(lines, ["# snapshot_id: s1", "# filters: merchant: A B", "a"])
+
+    def test_export_does_not_execute_source_text_as_spreadsheet_formula(self):
+        payload = m.export_csv(pd.DataFrame({"text": ["=1+1", "@SUM(A1)", "safe"], "value": [-2, 0, 4]}), {})
+        self.assertIn("'=1+1", payload.decode())
+        self.assertIn("'@SUM(A1)", payload.decode())
+        self.assertIn(",-2", payload.decode())
+
+    def test_explain_row_is_deterministic(self):
+        frame = m.explain_row({
+            "scenario_kind": "APPROVED_POLICY", "annual_run_rate_value_eur": None,
+            "value_status": "WITHHELD_UNTIL_ALL_GATES_PASS", "gate_physical_grain": "UNKNOWN",
+        })
+        values = dict(zip(frame["Component"], frame["Value"]))
+        self.assertIn("approved capture fraction", values["Formula"])
+        self.assertEqual(values["Annual value"], "Not available (WITHHELD_UNTIL_ALL_GATES_PASS)")
+        self.assertEqual(values["Gate physical_grain"], "UNKNOWN")
+
+
+class CardValidatorTests(unittest.TestCase):
+    """The app's ledger re-derivation: only verbatim, in-scope ledger rows are confirmed."""
+
+    def setUp(self):
+        rows = ledger([
+            opportunity("a", "M1", "C1", "qualified_v1", "WITHHELD", None),
+            opportunity("a", "M1", "C1", "legacy_v0_capture_25", "NOT_APPLICABLE", 25.0),
+            opportunity("b", "M2", "C2", "legacy_v0_capture_25", "NOT_APPLICABLE", 10.0),
+        ])
+        self.validate = m.card_validator([rows])
+
+    @staticmethod
+    def card(columns, *rows):
+        return type("Card", (), {"columns": columns, "rows": rows})()
+
+    @staticmethod
+    def context(scenario, **filters):
+        return type("Context", (), {"scenario_id": scenario, "filters": filters})()
+
+    def test_confirms_verbatim_rows_in_scope(self):
+        card = self.card(("MERCHANT", "ANNUAL_RUN_RATE_VALUE_EUR"), ("M1", 25.0), ("M2", 10))
+        self.assertTrue(self.validate(card, self.context("legacy_v0_capture_25")))
+        unknown = self.card(("MERCHANT", "ANNUAL_RUN_RATE_VALUE_EUR"), ("M1", None))
+        self.assertTrue(self.validate(unknown, self.context("qualified_v1")))
+
+    def test_rejects_tampered_aggregated_out_of_scope_or_empty_cards(self):
+        columns = ("MERCHANT", "ANNUAL_RUN_RATE_VALUE_EUR")
+        legacy = self.context("legacy_v0_capture_25")
+        self.assertFalse(self.validate(self.card(columns, ("M1", 26.0)), legacy))
+        self.assertFalse(self.validate(self.card(columns, ("M1", 0)), self.context("qualified_v1")))
+        self.assertFalse(self.validate(self.card(columns, ("ALL", 35.0)), legacy))
+        self.assertFalse(self.validate(self.card(("MERCHANT", "TOTAL_EUR"), ("M1", 25.0)), legacy))
+        self.assertFalse(self.validate(self.card(columns, ("M2", 10.0)), self.context("legacy_v0_capture_25", merchant=("M1",))))
+        self.assertFalse(self.validate(self.card(columns, ("M1", 25.0)), self.context("legacy_v0_capture_10")))
+        self.assertFalse(self.validate(self.card(columns), legacy))
+        self.assertFalse(self.validate(self.card(("MERCHANT", "MERCHANT"), ("M1", "M1")), legacy))
+        self.assertFalse(self.validate(self.card(columns, ("M1", 25.0)), self.context("legacy_v0_capture_25", product=("P",))))
+
+    def test_subsets_and_duplicates_cannot_validate_complete_result(self):
+        columns = ("MERCHANT", "ANNUAL_RUN_RATE_VALUE_EUR")
+        context = self.context("legacy_v0_capture_25")
+        self.assertFalse(self.validate(self.card(columns, ("M1", 25.0)), context))
+        self.assertFalse(self.validate(self.card(columns, ("M1", 25.0), ("M1", 25.0)), context))
+
+    def test_truncated_or_incomplete_result_card_is_never_validated(self):
+        card = self.card(("MERCHANT", "ANNUAL_RUN_RATE_VALUE_EUR"), ("M1", 25.0), ("M2", 10.0))
+        card.truncated = True
+        card.row_count = 500
+        self.assertFalse(self.validate(card, self.context("legacy_v0_capture_25")))
+        card.truncated = False
+        self.assertFalse(self.validate(card, self.context("legacy_v0_capture_25")))
+
+
+class ContextTests(unittest.TestCase):
+    def test_reset_filters_keeps_chat_and_clear_chat_keeps_filters(self):
+        state = {
+            "flt_merchant": ["A"], "flt_illustrative": True, "flt_capture": "10% capture",
+            "chat_messages": [1], "chat_turns": [2], data.SESSION_KEY: "kept",
+        }
+        ui.reset_filters(state)
+        self.assertEqual(state, {"chat_messages": [1], "chat_turns": [2], data.SESSION_KEY: "kept"})
+        state["flt_country"] = ["C"]
+        ui.clear_chat(state)
+        self.assertEqual((state["flt_country"], state["chat_messages"], state["chat_turns"]), (["C"], [], []))
+
+    def test_active_scenario_defaults_to_qualified(self):
+        self.assertEqual(ui.active_scenario({}), "qualified_v1")
+        self.assertEqual(ui.active_scenario({"flt_capture": "10% capture"}), "qualified_v1")
+        self.assertEqual(ui.active_scenario({"flt_illustrative": True}), "legacy_v0_capture_25")
+        self.assertEqual(
+            ui.active_scenario({"flt_illustrative": True, "flt_capture": "10% capture"}), "legacy_v0_capture_10"
+        )
+
+    def test_context_change_invalidates_chat_explicitly(self):
+        state = {}
+        ui.ensure_chat(state)
+        first = ui.fingerprint("s1", "qualified_v1", "p1", {"merchant": ["A"]})
+        self.assertFalse(ui.sync_chat_context(state, first))
+        state["chat_turns"] = ["synthetic turn"]
+        same = ui.fingerprint("s1", "qualified_v1", "p1", {"merchant": ["A"], "country": []})
+        self.assertFalse(ui.sync_chat_context(state, same))
+        changed = ui.fingerprint("s1", "legacy_v0_capture_25", "p1", {"merchant": ["A"]})
+        self.assertTrue(ui.sync_chat_context(state, changed))
+        self.assertEqual((state["chat_turns"], state["chat_messages"]), ([], []))
+
+
+class DataTests(unittest.TestCase):
+    def test_v2_rejects_mixed_snapshots_and_policies(self):
+        executed = []
+        foreign = {"snapshot_id": "s0", "policy_version": "p1", "merchant": "A", "scenario_id": "qualified_v1"}
+        with self.assertRaisesRegex(RuntimeError, "mixes snapshots"):
+            data.load_bundle(fake_query(v2_frames(foreign), executed), "DB", "SCH")
+        self.assertEqual(executed[0], "select * from DB.SCH.MART_RUN_CONTEXT")
+
+    def test_ambiguous_run_context_never_falls_back_to_legacy(self):
+        frames = v2_frames()
+        frames["MART_RUN_CONTEXT"] = pd.concat([frames["MART_RUN_CONTEXT"]] * 2)
+        frames["MART_FOOTPRINT_COVERAGE"] = pd.DataFrame({"MERCHANT": ["A"]})
+        frames["MART_COUNTRY_WHITESPACE"] = pd.DataFrame({"MERCHANT": ["A"], "COUNTRY": ["C"]})
+        with self.assertRaisesRegex(RuntimeError, "exactly one row"):
+            data.load_bundle(fake_query(frames, []), "DB", "SCH")
+
+    def test_incomplete_nine_merchant_contract_is_rejected(self):
+        frames = v2_frames()
+        frames["MART_STEERING_SUMMARY"] = frames["MART_STEERING_SUMMARY"].iloc[:8]
+        with self.assertRaisesRegex(RuntimeError, "exactly nine"):
+            data.load_bundle(fake_query(frames, []), "DB", "SCH")
+
+    def test_legacy_fallback_labels_values_and_hides_count_ratios(self):
+        frames = {
+            "MART_FOOTPRINT_COVERAGE": pd.DataFrame({
+                "MERCHANT": ["A"], "PLANET_STORES": [15], "BRAND_TOTAL_UNITS": [13], "COUNTRY_COVERAGE_PCT": [115.4],
+            }),
+            "MART_COUNTRY_WHITESPACE": pd.DataFrame({
+                "MERCHANT": ["A", "A"], "COUNTRY": ["C1", "C2"], "GAP_KIND": ["DEPTH", "NEW_COUNTRY"],
+                "VALUE_10PCT_EUR": [1.0, None], "VALUE_25PCT_EUR": [2.5, None], "VALUE_FULL_EUR": [10.0, None],
+            }),
+        }
+        bundle = data.load_bundle(fake_query(frames, []), "DB", "SCH")
+        self.assertEqual(bundle.mode, "legacy")
+        self.assertIn("v2 marts not available", bundle.notices[0])
+        self.assertIn("MART_OPERATOR_OPPORTUNITIES unavailable", bundle.notices[1])
+        row = bundle.summary.iloc[0]
+        self.assertTrue(m.is_missing(row["country_coverage_pct"]))
+        self.assertEqual(row["active_payment_points"], 15)
+        self.assertEqual(row["qualified_status"], "NO_SUPPORTED_TOTAL_YET")
+        self.assertEqual(row["illustrative_legacy_value_25pct_eur"], 2.5)
+        self.assertEqual(len(bundle.ledger), 8)
+        qualified = bundle.ledger[bundle.ledger["scenario_id"] == "qualified_v1"]
+        self.assertTrue(qualified["annual_run_rate_value_eur"].isna().all())
+        self.assertEqual(set(bundle.ledger["snapshot_id"]), {data.LEGACY_SNAPSHOT})
+
+    def test_invalid_identifiers_are_rejected_before_any_query(self):
+        executed = []
+        for db, schema in (("DB", "S; drop table x"), ('"DB"', "S"), ("", "S")):
+            with self.assertRaises(data.InvalidTarget):
+                data.load_bundle(fake_query({}, executed), db, schema)
+        self.assertEqual(executed, [])
+
+    def test_session_cache_honours_ttl_refresh_and_never_caches_failures(self):
+        state, calls = {}, []
+
+        def loader():
+            calls.append(1)
+            return "bundle"
+
+        self.assertEqual(data.session_bundle(state, loader, ttl_seconds=60, now=0), ("bundle", 0))
+        data.session_bundle(state, loader, ttl_seconds=60, now=30)
+        self.assertEqual(len(calls), 1)
+        data.session_bundle(state, loader, ttl_seconds=60, now=61)
+        data.session_bundle(state, loader, ttl_seconds=60, now=62, refresh=True)
+        self.assertEqual(len(calls), 3)
+
+        def failing():
+            raise RuntimeError("synthetic outage")
+
+        empty = {}
+        with self.assertRaises(RuntimeError):
+            data.session_bundle(empty, failing, ttl_seconds=60, now=0)
+        self.assertNotIn(data.SESSION_KEY, empty)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,74 +1,93 @@
 """
-Footprint & Share-of-Wallet Cross-Sell — Option A
-=================================================
-Streamlit-in-Snowflake dashboard. Reads the Option A marts from
-<DB>.<SCHEMA> (default DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT):
+Footprint cross-sell steering dashboard (contract footprint-v2.0)
+=================================================================
+Reads <FOOTPRINT_DB>.<FOOTPRINT_SCHEMA> (default DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT):
 
-    mart_footprint_coverage      portfolio coverage per merchant
-    mart_country_whitespace      valued white-space per merchant x country
-    mart_operator_opportunities  ranked "who to call" list
-    mart_merchant_narratives     grounded AI briefings
+    MART_RUN_CONTEXT          probed first; pins one snapshot_id / policy_version
+    MART_STEERING_SUMMARY     one row per PoC merchant (all nine)
+    MART_VALUE_LEDGER         one row per economic opportunity x scenario
+    MART_EVIDENCE_READINESS   merchant x gate status, reason and next action
 
-Every external figure shown carries its source_url + as_of period (Option A:
-brand-published + public-register evidence only — no scraping, no paid API).
-
-Design: decision-first (Action Center lands first), one global filter set in the
-sidebar that drives every tab, consistent colour encodings for gap-kind and
-operator warmth, ranked bars for "where is the value", and a CSV download on
-every table so analysts can self-serve.
+Without a v2 run context the app falls back to the legacy marts, labelled
+illustrative/unvalidated. Observed revenue, qualified scenario values,
+illustrative sensitivity and withheld/unknown opportunity are shown apart and
+never added together; unknown values render as a status, never as zero.
+The optional "Ask the analyst" tab calls a configured Cortex Agent; the
+dashboard works without it.
 """
 from __future__ import annotations
 
-import json
+import logging
 import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
 
-import altair as alt
 import pandas as pd
 import streamlit as st
 
+APP_DIR = str(Path(__file__).resolve().parent)
+if APP_DIR not in sys.path:
+    sys.path.insert(0, APP_DIR)
+
+from lib import context as ui  # noqa: E402
+from lib import data  # noqa: E402
+from lib import metrics as m  # noqa: E402
+
+try:
+    from lib import agent_client
+except Exception as exc:  # chat is optional; the dashboard must keep working
+    agent_client = None
+    AGENT_IMPORT_ERROR: str | None = type(exc).__name__
+else:
+    AGENT_IMPORT_ERROR = None
+
 st.set_page_config(
-    page_title="Footprint Cross-Sell — Option A",
+    page_title="Footprint cross-sell steering",
     page_icon=":material/public:",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# -----------------------------------------------------------------------------
-# Constants — brand palette mirrors .streamlit/config.toml; encodings are reused
-# across every chart and legend so a colour always means the same thing.
-# -----------------------------------------------------------------------------
+LOG = logging.getLogger("footprint_app")
 DB = os.getenv("FOOTPRINT_DB", "DEV_PRESENTATION_AAB")
 SCHEMA = os.getenv("FOOTPRINT_SCHEMA", "CROSSSELL_FOOTPRINT")
-EUR = "\u20ac"
-BLUE, NAVY = "#29B5E8", "#11567F"
-
-# gap_kind -> (display label, colour). Distinct hues + text labels (never colour alone).
-GAP_KIND = {
-    "NEW_COUNTRY": ("New country", "#6554C0"),
-    "WIN_BACK": ("Win-back", "#FF8B00"),
-    "DEPTH": ("Depth (already present)", "#36B37E"),
-}
-GAP_KIND_LABEL = {k: v[0] for k, v in GAP_KIND.items()}
-GAP_KIND_COLOR = {v[0]: v[1] for v in GAP_KIND.values()}
-
-# Capture scenario -> white-space value column. 25% is the default planning case;
-# 100% is explicitly a ceiling, never a forecast.
-CAPTURE_COLS = {
-    "10% capture": "value_10pct_eur",
-    "25% capture (planning case)": "value_25pct_eur",
-    "100% (ceiling)": "value_full_eur",
-}
-CAPTURE_SHORT = {
-    "10% capture": "@10%",
-    "25% capture (planning case)": "@25%",
-    "100% (ceiling)": "@100% ceiling",
-}
+DATA_TTL_SECONDS = 600
+CAPTURE_LABEL = {scenario: label for label, scenario in m.ILLUSTRATIVE_SCENARIOS.items()}
+col = data.column
+LEGACY_WARNING = (
+    "Legacy marts: v2 run context is missing or inaccessible. Every value is ILLUSTRATIVE_LEGACY_UNVALIDATED "
+    "(not a forecast, floor or minimum). Legacy count ratios are hidden because they are not set "
+    "coverage, and internal counts are payment points (source UIDs), not stores."
+)
+ILLUSTRATIVE_WARNING = (
+    "ILLUSTRATIVE_LEGACY_UNVALIDATED: the old whitespace method (published units minus payment "
+    "points, valued at legacy revenue per reporting UID, times a fixed capture). Not a forecast, "
+    "floor or minimum, and never added to observed or qualified values."
+)
+METHOD = """
+- **Four separate outputs.** *Observed revenue* is Planet revenue attributed to exactly one
+  merchant in the common reference window (not reconciled to Finance; currency unverified,
+  assumed EUR). *Qualified scenario* (`qualified_v1`) = eligible additional site-products x
+  comparable annual net revenue per site-product x approved capture fraction, and only when
+  every mandatory gate passes. *Illustrative sensitivity* is the legacy 10/25/100% method.
+  *Withheld/unknown* rows carry NULL values and their exact reasons, never zero.
+- **First-year value** needs approved rollout cohorts. It is shown apart from the annual
+  run-rate and never added to it.
+- **Grain.** Internal counts are payment points (source UIDs), not physical sites. Country
+  coverage % exists only for a complete, dated, admissible country list; otherwise its status
+  is shown instead.
+- **No double counting.** Totals use one snapshot, policy and scenario with one row per
+  economic opportunity. Operators reference opportunities and never add value. Shared-UID
+  revenue residuals are disclosed per merchant and are not additive.
+- **Share of wallet** stays NOT_AVAILABLE until a compatible wallet denominator exists.
+"""
 
 
 # -----------------------------------------------------------------------------
-# Data layer — works in SiS (get_active_session) and locally (st.connection).
+# Snowflake access: Snowpark session when hosted, Python connector locally.
 # -----------------------------------------------------------------------------
-def _session():
+def active_session():
     try:
         from snowflake.snowpark.context import get_active_session
 
@@ -77,514 +96,407 @@ def _session():
         return None
 
 
-@st.cache_data(ttl=600, show_spinner="Loading Option A marts from Snowflake…")
-def load(table: str) -> pd.DataFrame:
-    fqtn = f"{DB}.{SCHEMA}.{table}"
-    sess = _session()
-    if sess is not None:
-        df = sess.table(fqtn).to_pandas()
-    else:
-        df = st.connection("snowflake").query(f"select * from {fqtn}")
-    df.columns = [c.lower() for c in df.columns]
-    return df
+def run_query(sql: str) -> pd.DataFrame:
+    """Uncached read; results are cached per session in st.session_state, not across users."""
+    session = active_session()
+    if session is not None:
+        return session.sql(sql).to_pandas()
+    cursor = st.connection("snowflake").raw_connection.cursor()
+    try:
+        cursor.execute(sql)
+        return cursor.fetch_pandas_all()
+    finally:
+        cursor.close()
+
+
+def agent_connection():
+    """Resolved by the agent client only when a question is actually asked."""
+    return active_session() or st.connection("snowflake").raw_connection
+
+
+HOSTED = active_session() is not None or os.path.exists("/snowflake/session/token")
 
 
 # -----------------------------------------------------------------------------
-# Formatting helpers
+# UI helpers
 # -----------------------------------------------------------------------------
-def eur(x) -> str:
-    try:
-        return f"{EUR}{float(x):,.0f}"
-    except (TypeError, ValueError):
-        return "—"
-
-
-def eur_compact(x) -> str:
-    try:
-        v = float(x)
-    except (TypeError, ValueError):
-        return "—"
-    a = abs(v)
-    if a >= 1e6:
-        return f"{EUR}{v / 1e6:,.2f}M"
-    if a >= 1e3:
-        return f"{EUR}{v / 1e3:,.0f}k"
-    return f"{EUR}{v:,.0f}"
-
-
-def num(x) -> str:
-    try:
-        return f"{int(round(float(x))):,}"
-    except (TypeError, ValueError):
-        return "—"
-
-
-def as_text(v) -> str:
-    """mart_merchant_narratives.narrative is a VARIANT; snowpark returns it as a
-    JSON-encoded string. Unwrap the outer quotes so it renders as prose."""
-    if v is None:
-        return ""
-    if isinstance(v, str):
-        s = v.strip()
-        if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
-            try:
-                return json.loads(s)
-            except Exception:
-                return s
-        return s
-    return str(v)
-
-
-def download(df: pd.DataFrame, label: str, filename: str, key: str) -> None:
-    st.download_button(
-        f":material/download: {label}",
-        df.to_csv(index=False).encode("utf-8"),
-        file_name=filename,
-        mime="text/csv",
-        key=key,
-        width="stretch",
-    )
-
-
-def kpi(col, label: str, value: str, help: str | None = None) -> None:
-    with col.container(border=True):
+def kpi(container, label: str, value: str, help: str | None = None) -> None:
+    with container.container(border=True):
         st.metric(label, value, help=help)
 
 
-def ranked_bar(
-    df: pd.DataFrame,
-    cat: str,
-    val: str,
-    title: str = "",
-    height: int = 340,
-    color_label_col: str | None = None,
-    value_fmt: str = ",.0f",
-) -> alt.Chart:
-    """Horizontal ranked bar — the right encoding for 'where is the most value'."""
-    tooltip = [alt.Tooltip(f"{cat}:N", title=None), alt.Tooltip(f"{val}:Q", format=value_fmt)]
-    enc = dict(
-        x=alt.X(f"{val}:Q", title=None, axis=alt.Axis(format="~s")),
-        y=alt.Y(f"{cat}:N", sort="-x", title=None),
-        tooltip=tooltip,
+def download(frame: pd.DataFrame, label: str, filename: str, key: str, context: dict) -> None:
+    st.download_button(
+        f":material/download: {label}",
+        m.export_csv(frame, context),
+        file_name=filename,
+        mime="text/csv",
+        key=key,
     )
-    base = alt.Chart(df)
-    if color_label_col:
-        tooltip.append(alt.Tooltip(f"{color_label_col}:N", title="Gap kind"))
-        enc["color"] = alt.Color(
-            f"{color_label_col}:N",
-            scale=alt.Scale(domain=list(GAP_KIND_COLOR), range=list(GAP_KIND_COLOR.values())),
-            legend=alt.Legend(orient="bottom", title=None),
-        )
-        return base.mark_bar().encode(**enc).properties(height=height, title=title)
-    return base.mark_bar(color=BLUE).encode(**enc).properties(height=height, title=title)
+
+
+def first_value(frame: pd.DataFrame, name: str):
+    return next((value for value in col(frame, name) if not m.is_missing(value)), None)
+
+
+def options(frame: pd.DataFrame, name: str) -> list[str]:
+    return sorted(col(frame, name).dropna().astype(str).unique())
+
+
+def gate_counts(row: pd.Series) -> str:
+    counts = [row.get("gates_passed"), row.get("gates_failed"), row.get("gates_unknown")]
+    if any(m.is_missing(value) for value in counts):
+        return "Not evaluated"
+    return " / ".join(str(int(value)) for value in counts)
+
+
+def agent_setup(bundle: data.Bundle):
+    """(client, reason) - reason is None only when chat may be used."""
+    if agent_client is None:
+        return None, f"Chat is unavailable: the agent client could not be loaded ({AGENT_IMPORT_ERROR})."
+    if bundle.mode != "v2":
+        return None, "Chat needs the v2 marts and a pinned snapshot; it is disabled for legacy marts."
+    config = agent_client.AgentConfig.from_mapping(os.environ, runtime="hosted" if HOSTED else "local")
+    client = agent_client.CortexAgentClient(
+        config, agent_connection,
+        result_validator=m.card_validator([bundle.ledger, bundle.summary, bundle.readiness]),
+    )
+    return client, client.unavailable_reason
+
+
+def render_answer(answer) -> None:
+    """Status, safe message, figure-masked prose; rows only for independently validated cards."""
+    validated = answer.status.value == "VALIDATED"
+    (st.success if validated else st.warning)(f"{answer.status.value}: {answer.safe_message}")
+    if answer.show_narrative:
+        st.caption("Agent narrative, not validated: figures are withheld here. Use validated result rows.")
+        st.text(m.withhold_figures(answer.narrative))
+    for card in answer.result_cards:
+        confirmed = getattr(card, "independently_validated", False) is True
+        with st.container(border=True):
+            st.text(f"{getattr(card, 'check', 'UNVERIFIED')} | {card.tool_name or card.tool_type} | "
+                    f"query ID {card.query_id or 'n/a'} | scope {card.scope_status}")
+            if confirmed:
+                st.dataframe(pd.DataFrame(list(card.rows), columns=list(card.columns)), hide_index=True)
+            else:
+                reasons = [*card.scope_details, *(f"missing {name}" for name in card.missing_contract_columns)]
+                st.text("Rows withheld: " + ("; ".join(reasons) or
+                        "values were not independently re-derived from the dashboard ledger."))
+            if card.sql:
+                with st.expander("SQL"):
+                    st.code(card.sql, language="sql")
+    for warning in answer.warnings:
+        st.text(f"Warning {warning.code}: {warning.message}")
+    if answer.query_ids:
+        st.text("Query IDs: " + ", ".join(answer.query_ids))
 
 
 # -----------------------------------------------------------------------------
-# Load marts
-# -----------------------------------------------------------------------------
-try:
-    coverage = load("MART_FOOTPRINT_COVERAGE")
-    whitespace = load("MART_COUNTRY_WHITESPACE")
-    operators = load("MART_OPERATOR_OPPORTUNITIES")
-    try:
-        narratives = load("MART_MERCHANT_NARRATIVES")
-    except Exception:
-        narratives = pd.DataFrame()
-except Exception as e:
-    st.error(f"Could not load the Option A marts from {DB}.{SCHEMA}: {e}")
-    st.info("Build the dbt pipeline (seeds + models) into this schema first, then reload.")
-    st.stop()
-
-# Derived display columns (stable, computed once)
-whitespace = whitespace.copy()
-whitespace["gap_kind_label"] = whitespace["gap_kind"].map(GAP_KIND_LABEL).fillna(whitespace["gap_kind"])
-
-# -----------------------------------------------------------------------------
-# Sidebar — the single, global filter set applied to every tab
+# Load (per session, TTL, explicit refresh)
 # -----------------------------------------------------------------------------
 with st.sidebar:
-    st.markdown("### :material/filter_alt: Filters")
-    all_merchants = sorted(coverage["merchant"].dropna().unique())
-    sel_merchants = st.multiselect(
-        "Merchant", all_merchants, default=all_merchants,
-        help="Clearing this is treated as 'all merchants'.",
-    )
-    all_regions = sorted(
-        pd.concat([whitespace.get("region"), operators.get("region")]).dropna().unique()
-    )
-    sel_regions = st.multiselect(
-        "Region", all_regions, default=[],
-        help="Empty = all regions. Applies to the white-space and operator views.",
-    )
-    capture = st.radio(
-        "Capture scenario", list(CAPTURE_COLS), index=1,
-        help="Values = un-served units x Planet's own per-store revenue. 25% is the "
-             "planning case; 100% is a ceiling, not a forecast.",
-    )
-    warm_only = st.toggle(
-        "Warm operators only", value=False,
-        help="Operators Planet already serves somewhere (e.g. AmRest in Germany → Poland/Czechia).",
-    )
-    if st.button(":material/restart_alt: Reset filters", width="stretch"):
-        st.session_state.clear()
-        st.rerun()
-    st.divider()
-    st.caption(
-        f"**Source:** `{DB}.{SCHEMA}`  \n"
-        "Planet revenue to **Mar-2025**. External figures as published — see "
-        "**Methodology & Sources**.  \nOption A evidence only (brand filings + public registers)."
-    )
+    st.header("Footprint cross-sell")
+    refresh = st.button(":material/refresh: Refresh data", key="refresh_data", width="stretch")
 
-cap_col = CAPTURE_COLS[capture]
-cap_short = CAPTURE_SHORT[capture]
-sel_merchants = sel_merchants or all_merchants
+try:
+    bundle, loaded_at = data.session_bundle(
+        st.session_state,
+        lambda: data.load_bundle(run_query, DB, SCHEMA),
+        ttl_seconds=DATA_TTL_SECONDS,
+        refresh=refresh,
+    )
+except data.InvalidTarget as exc:
+    st.error(str(exc))
+    st.stop()
+except Exception as exc:
+    LOG.warning("Footprint mart load failed (%s)", type(exc).__name__)
+    st.error(
+        f"Could not load the footprint marts from {DB}.{SCHEMA} ({type(exc).__name__}). Check the "
+        "Snowflake connection, role and target schema. The server log records the error type only."
+    )
+    st.stop()
 
-
-def by_filters(df: pd.DataFrame, use_region: bool = True) -> pd.DataFrame:
-    out = df[df["merchant"].isin(sel_merchants)] if "merchant" in df.columns else df
-    if use_region and sel_regions and "region" in out.columns:
-        out = out[out["region"].isin(sel_regions)]
-    return out
-
-
-cov_f = by_filters(coverage, use_region=False)
-ws_f = by_filters(whitespace)
-ops_f = by_filters(operators)
-ws_gap = ws_f[ws_f["gap_units"] > 0]
+summary, ledger, readiness, run = bundle.summary, bundle.ledger, bundle.readiness, bundle.run
+snapshot_id, policy_id = run.get("snapshot_id"), run.get("policy_version")
 
 # -----------------------------------------------------------------------------
-# Header + portfolio KPI strip (reflects the sidebar filters)
+# Filters: one set for every tab; reset touches filter keys only.
 # -----------------------------------------------------------------------------
-st.title(":material/public: Footprint & Cross-Sell Intelligence")
-st.caption(
-    "Where do these merchants operate that Planet does not yet serve — and who runs them? "
-    "Every number is traceable to a brand filing or public register."
-)
-
-sized_pipeline = float(ws_gap[cap_col].fillna(0).sum())
-warm_open = int(((ops_f["operator_is_planet_client"]) & (ops_f["gap_status"] == "OPEN_GAP")).sum())
-unsized_warm = int(((ops_f["operator_is_planet_client"]) & (ops_f["gap_status"] == "UNSIZED")).sum())
-
-k = st.columns(5)
-kpi(k[0], "Merchants in view", num(cov_f["merchant"].nunique()))
-kpi(k[1], "Planet active locations", num(cov_f["planet_stores"].sum()),
-    help="Active, de-duplicated locations per merchant, summed. A location carrying two "
-         "PoC brands (e.g. an SSP-run Starbucks) counts once for each brand.")
-kpi(k[2], "Countries not yet served", num(cov_f["country_whitespace_count"].sum()),
-    help="Brand countries minus countries Planet already serves, summed across merchants.")
-kpi(k[3], f"Sized pipeline {cap_short}", eur_compact(sized_pipeline),
-    help="Only countries with a sourced unit count. Indicative planning value, not a forecast.")
-kpi(k[4], "Warm plays w/ open gap", num(warm_open),
-    help="Ranked operator plays where Planet already knows the operator and there is a sized gap.")
-
-tab_action, tab_cov, tab_ws, tab_ops, tab_narr, tab_method = st.tabs(
-    ["Action Center", "Coverage", "Valued White-space", "Operator Opportunities",
-     "AI Briefings", "Methodology & Sources"]
-)
-
-# =============================================================================
-# Action Center — decision-first: who to call, and where the value is
-# =============================================================================
-with tab_action:
-    left, right = st.columns([1, 1], gap="large")
-
-    with left:
-        st.subheader(":material/handshake: Call these first — warm plays")
-        st.caption("Operators Planet already serves, that have a sized un-served gap. Ranked by priority.")
-        warm = ops_f[(ops_f["operator_is_planet_client"]) & (ops_f["gap_status"] == "OPEN_GAP")].copy()
-        warm = warm.sort_values("priority_rank")
-        if warm.empty:
-            st.info("No warm plays with a sized gap under the current filters.")
-        else:
-            show = warm[[
-                "priority_rank", "merchant", "country", "operator_name",
-                "operator_served_by_planet_in", "gap_units", "est_gap_value_25pct_eur",
-            ]].head(12)
-            st.dataframe(
-                show, width="stretch", hide_index=True,
-                column_config={
-                    "priority_rank": st.column_config.NumberColumn("#", width="small"),
-                    "operator_name": st.column_config.TextColumn("Operator"),
-                    "operator_served_by_planet_in": st.column_config.TextColumn("Already a Planet client in"),
-                    "gap_units": st.column_config.NumberColumn("Un-served units", format="%d"),
-                    "est_gap_value_25pct_eur": st.column_config.NumberColumn("Est. value @25%", format="€%.0f"),
-                },
-            )
-        if unsized_warm:
-            st.info(
-                f":material/search: **{unsized_warm}** warm operator markets have no sourced unit "
-                "count yet — a task for the Option A discovery agent to size.",
-            )
-
-    with right:
-        st.subheader(f":material/trending_up: Biggest sized gaps {cap_short}")
-        st.caption("Country-level white-space, valued with Planet's own per-store economics.")
-        top = ws_gap.sort_values(cap_col, ascending=False).head(12).copy()
-        if top.empty:
-            st.info("No sized white-space under the current filters.")
-        else:
-            top["label"] = top["merchant"] + " · " + top["country"]
-            st.altair_chart(
-                ranked_bar(top, "label", cap_col, color_label_col="gap_kind_label",
-                           value_fmt=",.0f", height=380),
-                width="stretch",
-            )
-
-    st.divider()
-    tot = st.columns(3)
-    kpi(tot[0], f"Total sized gap {cap_short}", eur_compact(sized_pipeline),
-        help="Sum of all sized country gaps in view at the chosen capture rate.")
-    kpi(tot[1], "Un-served units (sized)", num(ws_gap["gap_units"].sum()))
-    kpi(tot[2], "Sized country gaps", num(len(ws_gap)))
-
-# =============================================================================
-# Coverage — how much of each brand does Planet actually touch?
-# =============================================================================
-with tab_cov:
-    st.subheader("Coverage vs the brand's published footprint")
+with st.sidebar:
+    st.multiselect("Merchant", options(summary, "merchant"), key=ui.FILTER_KEYS["merchant"],
+                   placeholder="All merchants")
+    st.multiselect("Country", options(ledger, "country"), key=ui.FILTER_KEYS["country"],
+                   placeholder="All countries")
+    st.multiselect("Region", options(ledger, "region"), key=ui.FILTER_KEYS["region"],
+                   placeholder="All regions")
+    st.toggle("Show illustrative legacy scenario", key=ui.ILLUSTRATIVE_KEY,
+              help="Old 10/25/100% whitespace method. Illustrative and unvalidated.")
+    if st.session_state.get(ui.ILLUSTRATIVE_KEY):
+        st.radio("Illustrative capture", list(m.ILLUSTRATIVE_SCENARIOS), index=1, key=ui.CAPTURE_KEY)
+    st.button(":material/filter_alt_off: Reset filters", key="reset_filters", width="stretch",
+              on_click=ui.reset_filters, args=(st.session_state,))
     st.caption(
-        "Country coverage is the comparable measure. Store coverage can exceed 100% for "
-        "hospitality/retail because Planet's grain is per-terminal/location while brand totals "
-        "are properties/boutiques."
+        f"{bundle.mode.upper()} marts in {DB}.{SCHEMA}. Loaded {datetime.fromtimestamp(loaded_at):%H:%M:%S} "
+        f"and kept for this session for {DATA_TTL_SECONDS // 60} minutes."
     )
-    if cov_f.empty:
-        st.info("No merchants match the current filters.")
-    else:
-        chart_df = cov_f[["merchant", "country_coverage_pct"]].sort_values(
-            "country_coverage_pct", ascending=False
-        )
-        st.altair_chart(
-            alt.Chart(chart_df)
-            .mark_bar(color=BLUE)
-            .encode(
-                x=alt.X("country_coverage_pct:Q", title="Country coverage %"),
-                y=alt.Y("merchant:N", sort="-x", title=None),
-                tooltip=[alt.Tooltip("merchant:N"), alt.Tooltip("country_coverage_pct:Q", format=".1f")],
-            )
-            .properties(height=320),
-            width="stretch",
-        )
 
-        show = cov_f[[
-            "merchant", "vertical", "planet_countries", "brand_total_countries", "country_coverage_pct",
-            "country_whitespace_count", "planet_stores", "brand_total_units", "store_coverage_pct",
-            "former_only_countries", "shared_location_stores", "former_stores",
-            "brand_source_name", "brand_as_of_period", "brand_source_tier", "brand_source_url",
-        ]].sort_values("country_whitespace_count", ascending=False)
+filters = ui.current_filters(st.session_state)
+scenario_id = ui.active_scenario(st.session_state)
+illustrative_on = scenario_id != m.QUALIFIED_SCENARIO
+context_text = ui.describe(snapshot_id, scenario_id, policy_id, filters)
+export_context = {
+    "app_mode": bundle.mode,
+    "contract_version": run.get("contract_version"),
+    "snapshot_id": snapshot_id,
+    "policy_version": policy_id,
+    "scenario_id": scenario_id,
+    "filters": context_text,
+    "exported_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+}
+ui.ensure_chat(st.session_state)
+chat_cleared = ui.sync_chat_context(st.session_state, ui.fingerprint(snapshot_id, scenario_id, policy_id, filters))
+merchant_view, _ = m.apply_filters(summary, {"merchant": filters["merchant"]})
+
+st.title("Footprint cross-sell steering")
+st.caption(f"Context: {context_text}")
+if bundle.mode == "legacy":
+    st.warning(LEGACY_WARNING, icon=":material/warning:")
+for notice in bundle.notices:
+    st.caption(notice)
+
+tab_summary, tab_opps, tab_evidence, tab_chat = st.tabs([
+    ":material/dashboard: Steering summary",
+    ":material/target: Opportunities",
+    ":material/fact_check: Evidence & method",
+    ":material/forum: Ask the analyst",
+])
+
+# -----------------------------------------------------------------------------
+# Steering summary: all nine merchant rows unless the merchant filter narrows them.
+# -----------------------------------------------------------------------------
+with tab_summary:
+    if filters["country"] or filters["region"]:
+        st.info(
+            "These merchant rows are portfolio-global: country and region filters do not change them. "
+            "Filtered monetary facts are on the Opportunities tab, computed from the value ledger.",
+            icon=":material/public:",
+        )
+    headline = m.summary_headline(merchant_view)
+    partial = headline["status"] == "QUALIFIED_PARTIAL"
+    c1, c2, c3, c4 = st.columns(4)
+    kpi(c1, "Merchants in view", m.fmt_count(len(merchant_view)))
+    kpi(c2, "Observed revenue (unreconciled)",
+        m.fmt_eur(m.null_safe_sum(col(merchant_view, "observed_revenue_ttm_eur")), "Not observed"),
+        help="Revenue attributed to exactly one merchant in the common window. Currency unverified "
+             "(assumed EUR), not reconciled to Finance, never added to opportunity values.")
+    kpi(c3, "Qualified annual run-rate" + (" (partial)" if partial else ""),
+        m.fmt_eur(headline["annual"], m.NO_SUPPORTED_TOTAL),
+        help="Sum of qualified_v1 opportunities whose every mandatory gate passed. Not a floor or minimum.")
+    kpi(c4, "Qualified first-year", m.fmt_eur(headline["first_year"], "Not modelled"),
+        help="Needs approved rollout cohorts. Kept apart from the annual run-rate, never added to it.")
+    statuses = col(merchant_view, "observed_revenue_status").fillna("UNKNOWN").value_counts()
+    st.caption(
+        f"Observed window {first_value(merchant_view, 'observed_revenue_window_start') or 'n/a'} to "
+        f"{first_value(merchant_view, 'observed_revenue_window_end') or 'n/a'}; currency "
+        f"{first_value(merchant_view, 'currency_status') or 'UNVERIFIED'}; "
+        + ", ".join(f"{status} x{count}" for status, count in statuses.items())
+        + ". Share of wallet: not available (no compatible wallet denominator)."
+    )
+    if partial:
+        st.caption(
+            f"Partial subtotal. Included: {', '.join(headline['included'])}. No supported value: "
+            f"{', '.join(headline['excluded']) or 'none'}. Not a full nine-merchant total, floor or minimum."
+        )
+    table = pd.DataFrame({
+        "Merchant": col(merchant_view, "merchant"),
+        "Scope": col(merchant_view, "merchant_scope_status"),
+        "Payment points (source UIDs, not stores)": col(merchant_view, "active_payment_points"),
+        "Served countries": col(merchant_view, "served_countries"),
+        "Observed revenue": col(merchant_view, "observed_revenue_ttm_eur").map(lambda v: m.fmt_eur(v, "Not observed")),
+        "Observed status": col(merchant_view, "observed_revenue_status"),
+        "Data through": col(merchant_view, "revenue_data_through"),
+        "Shared-UID residual (not additive)": col(merchant_view, "shared_uid_revenue_residual_eur").map(
+            lambda v: m.fmt_eur(v, "None disclosed")),
+        "Published units": col(merchant_view, "brand_total_units").map(m.fmt_count),
+        "Published unit type": col(merchant_view, "brand_unit_type"),
+        "Published units qualifier": col(merchant_view, "brand_units_qualifier"),
+        "Published units evidence": col(merchant_view, "brand_units_admissibility"),
+        "Country coverage": [m.coverage_text(p, s) for p, s in zip(
+            col(merchant_view, "country_coverage_pct"), col(merchant_view, "country_coverage_status"))],
+        "Qualified annual": col(merchant_view, "qualified_annual_value_eur").map(
+            lambda v: m.fmt_eur(v, m.NO_SUPPORTED_TOTAL)),
+        "Qualified first-year": col(merchant_view, "qualified_first_year_value_eur").map(
+            lambda v: m.fmt_eur(v, "Not modelled")),
+        "Qualified status": col(merchant_view, "qualified_status"),
+        "Gates pass / fail / unknown": [gate_counts(row) for _, row in merchant_view.iterrows()],
+        "Top blocker": col(merchant_view, "top_blocker_gate"),
+        "Next action": col(merchant_view, "next_action"),
+    })
+    st.dataframe(table, hide_index=True, width="stretch")
+    download(merchant_view, "Download steering summary (CSV)", "steering_summary.csv", "dl_summary",
+             {**export_context, "summary_scope": "merchant filter only; country/region filters not applicable"})
+    if illustrative_on:
+        with st.container(border=True):
+            label = CAPTURE_LABEL[scenario_id]
+            st.subheader(f"Illustrative legacy scenario: {label}")
+            st.warning(ILLUSTRATIVE_WARNING, icon=":material/science:")
+            values = col(merchant_view, m.SUMMARY_ILLUSTRATIVE_COLUMNS[scenario_id])
+            kpi(st, f"Illustrative annual value, all merchants in view ({label})",
+                m.fmt_eur(m.null_safe_sum(values), "Not computable"))
+            st.dataframe(pd.DataFrame({
+                "Merchant": col(merchant_view, "merchant"),
+                "Illustrative annual value": values.map(lambda v: m.fmt_eur(v, "Not computable")),
+            }), hide_index=True, width="stretch")
+
+# -----------------------------------------------------------------------------
+# Opportunities: the value ledger, one scenario, every filter applied.
+# -----------------------------------------------------------------------------
+with tab_opps:
+    try:
+        opps, duplicates = m.scenario_view(ledger, scenario_id, filters)
+    except ValueError as exc:
+        st.error(str(exc))
+        opps, duplicates = ledger.iloc[0:0], 0
+    if duplicates:
+        st.warning(f"{duplicates} duplicate ledger row(s) for the same economic opportunity were ignored.")
+    head = m.scenario_headline(opps, scenario_id)
+    c1, c2, c3 = st.columns(3)
+    if illustrative_on:
+        kpi(c1, f"Illustrative annual value ({CAPTURE_LABEL[scenario_id]})",
+            m.fmt_eur(head["annual"], "No opportunities in view" if opps.empty else "Not computable"),
+            help="Legacy method, unvalidated. Not a forecast, floor or minimum.")
+        kpi(c2, "Opportunities in view", m.fmt_count(len(opps)))
+        kpi(c3, "With an illustrative value", f"{head['counted']} of {head['total']}")
+        st.warning(ILLUSTRATIVE_WARNING, icon=":material/science:")
+    else:
+        partial = head["status"] == "QUALIFIED_PARTIAL"
+        kpi(c1, "Qualified annual run-rate (filtered)" + (" (partial)" if partial else ""),
+            m.fmt_eur(head["annual"], m.NO_SUPPORTED_TOTAL),
+            help="QUALIFIED qualified_v1 rows only; withheld rows contribute nothing and are not zero.")
+        kpi(c2, "Qualified first-year (filtered)", m.fmt_eur(head["first_year"], "Not modelled"))
+        kpi(c3, "Qualified / withheld opportunities", f"{head['counted']} / {head['total'] - head['counted']}")
+        if partial:
+            st.caption(
+                f"Partial subtotal for {', '.join(head['included'])}. Withheld: {', '.join(head['excluded'])}. "
+                "Not a full total, floor or minimum."
+            )
+    if opps.empty:
+        st.info("No ledger opportunities match the current filters.")
+    else:
+        shown = opps.assign(annual_value=opps["annual_run_rate_value_eur"].map(
+            lambda v: m.fmt_eur(v, "Not computable" if illustrative_on else "Withheld")))
+        columns = [
+            "merchant", "country", "region", "opportunity_type", "output_class", "annual_value", "value_status",
+            "qualification_status", "withheld_reasons", "capture_basis", "units_basis", "benchmark_basis",
+            "first_year_status", "operator_count", "source_url", "source_as_of_period", "source_admissibility",
+        ]
         st.dataframe(
-            show, width="stretch", hide_index=True,
+            shown[[name for name in columns if name in shown.columns]], hide_index=True, width="stretch",
             column_config={
-                "merchant": st.column_config.TextColumn("Merchant"),
-                "vertical": st.column_config.TextColumn("Vertical"),
-                "planet_countries": st.column_config.NumberColumn("Planet countries"),
-                "brand_total_countries": st.column_config.NumberColumn("Brand countries"),
-                "country_coverage_pct": st.column_config.NumberColumn("Country cov %", format="%.1f%%"),
-                "country_whitespace_count": st.column_config.NumberColumn("Countries not served"),
-                "planet_stores": st.column_config.NumberColumn("Planet locations"),
-                "brand_total_units": st.column_config.NumberColumn("Brand units"),
-                "store_coverage_pct": st.column_config.NumberColumn("Store cov %", format="%.1f%%"),
-                "former_only_countries": st.column_config.NumberColumn("Win-back countries"),
-                "shared_location_stores": st.column_config.NumberColumn("Shared locations"),
-                "former_stores": st.column_config.NumberColumn("Decommissioned terminals"),
-                "brand_source_name": st.column_config.TextColumn("Brand source"),
-                "brand_as_of_period": st.column_config.TextColumn("As of"),
-                "brand_source_tier": st.column_config.TextColumn("Tier", width="small"),
-                "brand_source_url": st.column_config.LinkColumn("Link", display_text="open"),
+                "annual_value": st.column_config.TextColumn("Annual value"),
+                "operator_count": st.column_config.NumberColumn("Operators (reference only)"),
+                "source_url": st.column_config.LinkColumn("Source", display_text="open"),
             },
         )
-        download(show, "Download coverage (CSV)", "footprint_coverage.csv", key="dl_cov")
+        with st.expander("How calculated", icon=":material/calculate:"):
+            labels = (opps["merchant"].astype(str) + " \u00b7 " + opps["country"].astype(str) + " \u00b7 "
+                      + col(opps, "opportunity_type").astype(str)).tolist()
+            choice = st.selectbox("Opportunity", range(len(opps)), format_func=labels.__getitem__)
+            st.dataframe(m.explain_row(opps.iloc[choice].to_dict()), hide_index=True, width="stretch")
+            st.caption(f"Run {run.get('invocation_id') or 'n/a'}, built {run.get('built_at') or 'n/a'}.")
+        download(opps, "Download opportunities (CSV)", "value_ledger_view.csv", "dl_ledger", export_context)
+    if bundle.mode == "legacy" and not bundle.operators.empty:
+        with st.expander("Operator leads (legacy reference only)"):
+            st.caption("Operators reference country opportunities; their values are not an extra revenue "
+                       "stream and are neither shown nor summed.")
+            operators = bundle.operators.drop(columns=[c for c in bundle.operators.columns if c.endswith("_eur")])
+            st.dataframe(m.apply_filters(operators, filters)[0], hide_index=True, width="stretch")
 
-# =============================================================================
-# Valued White-space
-# =============================================================================
-with tab_ws:
-    st.subheader(f"Un-served units, valued with Planet's own per-store economics ({cap_short})")
-    kinds = st.multiselect(
-        "Gap kind", list(GAP_KIND_LABEL.values()), default=[],
-        help="New country = never served · Win-back = only decommissioned terminals · "
-             "Depth = served, more units to win. Empty = all.",
-    )
-    view = ws_gap.copy()
-    if kinds:
-        view = view[view["gap_kind_label"].isin(kinds)]
-    view = view.sort_values(cap_col, ascending=False)
-
-    if view.empty:
-        st.info("No sized white-space matches the current filters.")
+# -----------------------------------------------------------------------------
+# Evidence & method: gates, citations, run context, deterministic method notes.
+# -----------------------------------------------------------------------------
+with tab_evidence:
+    st.subheader("Evidence gates")
+    gates = m.apply_filters(readiness, {"merchant": filters["merchant"]})[0] if not readiness.empty else readiness
+    if gates.empty:
+        st.info("Evidence gates are not available here. Build the footprint_v2 candidate marts to evaluate them.")
     else:
-        m = st.columns(3)
-        kpi(m[0], "Country rows", num(len(view)))
-        kpi(m[1], "Un-served units", num(view["gap_units"].sum()))
-        kpi(m[2], f"Value {cap_short}", eur_compact(view[cap_col].sum()))
+        gates = gates.sort_values(["merchant", "gate_order"])
+        order = gates.drop_duplicates("gate_id").sort_values("gate_order")["gate_id"].tolist()
+        matrix = gates.pivot_table(index="merchant", columns="gate_id", values="gate_status", aggfunc="first")
+        st.dataframe(matrix.reindex(columns=order), width="stretch")
+        st.caption("Every mandatory gate must PASS before a value qualifies. UNKNOWN means no evidence or approval "
+                   "yet, never a pass. COUNTRY_LIST_COMPLETENESS gates global coverage only; WALLET_DENOMINATOR "
+                   "gates share of wallet only.")
+        detail = ["merchant", "gate_id", "gate_name", "gate_kind", "is_mandatory_for_qualification", "gate_status",
+                  "status_reason", "evidence_ref", "reviewer_role", "reviewed_at", "owner_role", "blocks",
+                  "next_action"]
+        st.dataframe(gates[[name for name in detail if name in gates.columns]], hide_index=True, width="stretch")
+        download(gates, "Download evidence gates (CSV)", "evidence_readiness.csv", "dl_gates", export_context)
+    st.subheader("Citations")
+    st.dataframe(pd.DataFrame({
+        "merchant": col(merchant_view, "merchant"),
+        "brand source": col(merchant_view, "brand_source_url"),
+        "as of": col(merchant_view, "brand_as_of_period"),
+        "units admissibility": col(merchant_view, "brand_units_admissibility"),
+        "units qualifier": col(merchant_view, "brand_units_qualifier"),
+        "unit type": col(merchant_view, "brand_unit_type"),
+        "countries admissibility": col(merchant_view, "brand_countries_admissibility"),
+        "country list": col(merchant_view, "country_list_status"),
+    }), hide_index=True, width="stretch",
+        column_config={"brand source": st.column_config.LinkColumn("Brand source", display_text="open")})
+    country_sources = m.apply_filters(ledger, filters)[0]
+    country_sources = country_sources[[name for name in (
+        "merchant", "country", "source_url", "source_as_of_period", "source_admissibility",
+    ) if name in country_sources.columns]].dropna(subset=["source_url"]).drop_duplicates()
+    st.dataframe(country_sources, hide_index=True, width="stretch",
+                 column_config={"source_url": st.column_config.LinkColumn("Country source", display_text="open")})
+    st.subheader("Method")
+    st.markdown(METHOD)
+    with st.expander("Run context", icon=":material/info:"):
+        st.dataframe(pd.DataFrame({"field": list(run), "value": [str(value) for value in run.values()]}),
+                     hide_index=True, width="stretch")
 
-        top = view.head(15).copy()
-        top["label"] = top["merchant"] + " · " + top["country"]
-        st.altair_chart(
-            ranked_bar(top, "label", cap_col, title=f"Top countries by value {cap_short}",
-                       color_label_col="gap_kind_label", height=420),
-            width="stretch",
-        )
-
-        show = view[[
-            "merchant", "country", "region", "gap_kind_label", "external_units", "internal_stores",
-            "former_planet_stores", "gap_units", "benchmark_per_store_eur", "benchmark_basis",
-            cap_col, "source_name", "as_of_period", "source_tier", "source_url",
-        ]]
-        st.dataframe(
-            show, width="stretch", hide_index=True,
-            column_config={
-                "merchant": st.column_config.TextColumn("Merchant"),
-                "country": st.column_config.TextColumn("Country"),
-                "region": st.column_config.TextColumn("Region"),
-                "gap_kind_label": st.column_config.TextColumn("Gap kind"),
-                "external_units": st.column_config.NumberColumn("Brand units"),
-                "internal_stores": st.column_config.NumberColumn("Planet now"),
-                "former_planet_stores": st.column_config.NumberColumn("Former terminals"),
-                "gap_units": st.column_config.NumberColumn("Un-served units"),
-                "benchmark_per_store_eur": st.column_config.NumberColumn("Benchmark/store", format="€%.0f"),
-                "benchmark_basis": st.column_config.TextColumn("Benchmark basis"),
-                cap_col: st.column_config.NumberColumn(f"Value {cap_short}", format="€%.0f"),
-                "source_name": st.column_config.TextColumn("Source"),
-                "as_of_period": st.column_config.TextColumn("As of"),
-                "source_tier": st.column_config.TextColumn("Tier", width="small"),
-                "source_url": st.column_config.LinkColumn("Link", display_text="open"),
-            },
-        )
-        download(show, "Download white-space (CSV)", "country_whitespace.csv", key="dl_ws")
-
-# =============================================================================
-# Operator Opportunities — the ranked "who to call" list
-# =============================================================================
-with tab_ops:
-    st.subheader("Who runs each brand where — and does Planet already have the relationship?")
-    ov = ops_f.copy()
-    if warm_only:
-        ov = ov[ov["operator_is_planet_client"]]
-    ov = ov.sort_values("priority_rank")
-
-    k2 = st.columns(4)
-    kpi(k2[0], "Operator × country rows", num(len(ov)))
-    kpi(k2[1], "Warm plays w/ open gap", num(warm_open))
-    kpi(k2[2], "Unsized (agent task)", num(int((ops_f["gap_status"] == "UNSIZED").sum())),
-        help="Operator known, but the brand's unit count for that country is not yet sourced.")
-    kpi(k2[3], "Est. value @25% (shown)", eur_compact(ov["est_gap_value_25pct_eur"].fillna(0).sum()))
-
-    if ov.empty:
-        st.info("No operators match the current filters.")
-    else:
-        by_type = (
-            ov[ov["est_gap_value_25pct_eur"] > 0]
-            .groupby("opportunity_type", as_index=False)["est_gap_value_25pct_eur"].sum()
-        )
-        if not by_type.empty:
-            st.altair_chart(
-                ranked_bar(by_type, "opportunity_type", "est_gap_value_25pct_eur",
-                           title="Est. value @25% by opportunity type", height=240),
-                width="stretch",
-            )
-
-        show = ov[[
-            "priority_rank", "merchant", "country", "operator_name", "operator_role",
-            "operator_is_planet_client", "operator_served_by_planet_in", "opportunity_type",
-            "gap_status", "external_units", "internal_stores", "gap_units",
-            "est_gap_value_25pct_eur", "evidence", "source_url",
-        ]]
-        st.dataframe(
-            show, width="stretch", hide_index=True,
-            column_config={
-                "priority_rank": st.column_config.NumberColumn("#", width="small"),
-                "merchant": st.column_config.TextColumn("Merchant"),
-                "country": st.column_config.TextColumn("Country"),
-                "operator_name": st.column_config.TextColumn("Operator"),
-                "operator_role": st.column_config.TextColumn("Role"),
-                "operator_is_planet_client": st.column_config.CheckboxColumn("Warm?"),
-                "operator_served_by_planet_in": st.column_config.TextColumn("Planet client in"),
-                "opportunity_type": st.column_config.TextColumn("Opportunity type"),
-                "gap_status": st.column_config.TextColumn("Gap status"),
-                "external_units": st.column_config.NumberColumn("Brand units"),
-                "internal_stores": st.column_config.NumberColumn("Planet now"),
-                "gap_units": st.column_config.NumberColumn("Un-served units"),
-                "est_gap_value_25pct_eur": st.column_config.NumberColumn("Est. value @25%", format="€%.0f"),
-                "evidence": st.column_config.TextColumn("Evidence", width="medium"),
-                "source_url": st.column_config.LinkColumn("Link", display_text="open"),
-            },
-        )
-        download(show, "Download operators (CSV)", "operator_opportunities.csv", key="dl_ops")
-
-# =============================================================================
-# AI Briefings
-# =============================================================================
-with tab_narr:
-    st.subheader("AI commercial briefings")
-    st.caption(
-        "Generated with Cortex AI_COMPLETE, grounded strictly on the mart figures above — "
-        "the model is instructed to invent no locations, operators, or numbers."
-    )
-    if narratives.empty:
-        st.info("Narratives not generated yet. Build mart_merchant_narratives (Cortex AI_COMPLETE).")
-    else:
-        narr = narratives[narratives["merchant"].isin(sel_merchants)].sort_values("merchant")
-        if narr.empty:
-            st.info("No briefings match the current merchant filter.")
-        for _, row in narr.iterrows():
-            title = f"{row['merchant']} — {num(row.get('country_whitespace_count', 0))} countries not served"
-            with st.expander(title):
-                st.markdown(as_text(row.get("narrative", "")))
-                st.caption(
-                    f"Model: {row.get('model_used', 'n/a')} · generated {row.get('generated_at', '')}"
-                )
-                with st.popover(":material/policy: Grounding facts"):
-                    st.text(as_text(row.get("grounding_prompt", "")))
-
-# =============================================================================
-# Methodology & Sources
-# =============================================================================
-with tab_method:
-    st.markdown(
-        """
-        ### How these numbers are built (Option A)
-        - **Internal footprint** — Planet's own `DIM_CCL_CUSTOMER`, resolved to each merchant with
-          audited matching (`int_brand_resolution`: include / sub-brand / exclude rules, country-scoped,
-          across brand + customer_name + account). Sub-brands roll up (Sheraton → Marriott, Ibis → Accor,
-          Óticas Carol / Sunglass Hut → EssilorLuxottica); false positives are excluded
-          (Dolce-by-Wyndham, "passport" → SSP, parking operators → hotels). Decommissioned / test
-          terminals are excluded from served counts and surfaced as **win-back**.
-        - **Value** — Planet's *own* trailing-12-month realised revenue per store
-          (`int_value_benchmark`), never an external estimate. White-space value =
-          un-served units × per-store benchmark at **10% / 25% / 100%** capture. 25% is the planning
-          case; 100% is a ceiling.
-        - **External footprint** — brand-published filings / directories + public registers only. Every
-          row carries `source_url` + `as_of_period` + a confidence tier (A / B / C). Google Places,
-          Marketplace and scraping are **parked** behind a licence registry pending Legal sign-off.
-        - **Honesty rails** — *sized* (sourced unit count) is kept distinct from *unsized* (operator known,
-          count not yet sourced → a discovery-agent task). Russia and Belarus are excluded (sanctions).
-          D&G's brand total is from an undated source (tier C).
-        """
-    )
-    st.subheader("External sources used")
-    cols = ["merchant", "source_name", "source_url", "as_of_period", "source_tier"]
-    cov_src = coverage.rename(columns={
-        "brand_source_name": "source_name", "brand_source_url": "source_url",
-        "brand_as_of_period": "as_of_period", "brand_source_tier": "source_tier",
-    })[cols]
-    srcs = (
-        pd.concat([whitespace[cols], cov_src], ignore_index=True)
-        .dropna(subset=["source_url"])
-        .drop_duplicates()
-        .sort_values(["merchant", "source_tier"])
-    )
-    st.dataframe(
-        srcs, width="stretch", hide_index=True,
-        column_config={
-            "merchant": st.column_config.TextColumn("Merchant"),
-            "source_name": st.column_config.TextColumn("Source"),
-            "source_url": st.column_config.LinkColumn("Link", display_text="open"),
-            "as_of_period": st.column_config.TextColumn("As of"),
-            "source_tier": st.column_config.TextColumn("Tier", width="small"),
-        },
-    )
-    st.caption(
-        "Tier A = brand-published or regulatory filing · B = reputable compilation citing the brand · "
-        "C = undated or weak (refresh before external use)."
-    )
-    download(srcs, "Download sources (CSV)", "option_a_sources.csv", key="dl_src")
+# -----------------------------------------------------------------------------
+# Ask the analyst: optional Cortex Agent chat pinned to the dashboard context.
+# -----------------------------------------------------------------------------
+with tab_chat:
+    client, unavailable = agent_setup(bundle)
+    st.caption(f"Pinned context: {context_text}")
+    if chat_cleared:
+        st.info("The dashboard context changed, so the earlier conversation was cleared to avoid mixing scopes.")
+    if unavailable:
+        st.info(unavailable, icon=":material/chat_error:")
+    st.button(":material/delete_sweep: Clear chat", key="clear_chat", on_click=ui.clear_chat,
+              args=(st.session_state,))
+    history = st.container()
+    question = st.chat_input("Ask about the current scope", key="chat_question", disabled=unavailable is not None)
+    with history:
+        for message in st.session_state[ui.CHAT_MESSAGES]:
+            with st.chat_message(message["role"]):
+                if message["role"] == "user":
+                    st.text(message["content"])
+                else:
+                    render_answer(message["answer"])
+        if question and unavailable is None:
+            with st.chat_message("user"):
+                st.text(question)
+            with st.chat_message("assistant"):
+                try:
+                    pinned = agent_client.AnalysisContext(
+                        snapshot_id=str(snapshot_id), scenario_id=scenario_id, policy_version=str(policy_id),
+                        filters={key: values for key, values in filters.items() if values},
+                    )
+                    with st.spinner("Asking the Cortex Agent..."):
+                        answer = client.ask(question, context=pinned, history=list(st.session_state[ui.CHAT_TURNS]))
+                except Exception as exc:
+                    LOG.warning("Agent request failed before an answer (%s)", type(exc).__name__)
+                    st.warning(f"The question was not answered ({type(exc).__name__}). No figures are shown.")
+                else:
+                    render_answer(answer)
+                    st.session_state[ui.CHAT_MESSAGES] = [
+                        *st.session_state[ui.CHAT_MESSAGES],
+                        {"role": "user", "content": question},
+                        {"role": "assistant", "answer": answer},
+                    ]
+                    st.session_state[ui.CHAT_TURNS] = [*st.session_state[ui.CHAT_TURNS], answer.to_turn()]

@@ -1,0 +1,14 @@
+version: 1
+artifacts:
+  - path: SV_FOOTPRINT_REVENUE.sv.yaml
+    type: semantic_view
+    targets:
+      default:
+        object: DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPTA.SV_FOOTPRINT_REVENUE
+  - path: AGENT_FOOTPRINT_ANALYST.agent.yaml
+    type: cortex_agent
+    targets:
+      default:
+        object: DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPTA.AGENT_FOOTPRINT_ANALYST
+  - path: ..\sql\semantic\sv_footprint_revenue.yaml
+    type: semantic_view
