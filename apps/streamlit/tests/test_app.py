@@ -85,6 +85,12 @@ def v2_marts(qualified_value=None):
             "active_payment_points": 10 * index, "payment_point_grain": "SOURCE_UID", "served_countries": index,
             "observed_revenue_ttm_eur": None if index == 9 else 1000.0 * index,
             "observed_revenue_status": "NOT_OBSERVED" if index == 9 else "OBSERVED_UNRECONCILED",
+            "reporting_uids": 0 if index == 9 else index,
+            "observed_annual_rate_per_active_point_eur": None if index == 9 else 100.0,
+            "observed_annual_rate_per_reporting_uid_eur": None if index == 9 else 1000.0,
+            "observed_annual_uid_p50_eur": None if index == 9 else 500.0,
+            "observed_annual_uid_p90_eur": None if index == 9 else 1500.0,
+            "observed_rate_status": "NOT_OBSERVED" if index == 9 else "OBSERVED",
             "observed_revenue_window_start": "2025-10-01", "observed_revenue_window_end": "2026-09-30",
             "revenue_data_through": None if index == 9 else "2026-09-01",
             "shared_uid_revenue_residual_eur": None, "currency_status": "UNVERIFIED_ASSUMED_EUR",
@@ -92,6 +98,14 @@ def v2_marts(qualified_value=None):
             "brand_countries_admissibility": "QUARANTINED_SECONDARY", "brand_source_url": SOURCE_URL,
             "brand_as_of_period": "2026-01-01", "country_list_status": "PARTIAL_LIST",
             "country_coverage_pct": None, "country_coverage_status": "NOT_COMPUTABLE_PARTIAL_LIST",
+            "observed_list_country_count": 0 if index == 9 else 4,
+            "served_in_observed_list": None if index == 9 else 2,
+            "served_outside_observed_list": None if index == 9 else 1,
+            "listed_unserved_in_observed_list": None if index == 9 else 2,
+            "listed_unserved_observed_countries": None if index == 9 else "Test Country Z",
+            "observed_list_coverage_pct": None if index == 9 else 50.0,
+            "observed_list_admissibility": "NONE" if index == 9 else "QUARANTINED_SECONDARY",
+            "observed_list_coverage_status": "NO_OBSERVED_LIST" if index == 9 else "OBSERVED_LIST_QUARANTINED_SECONDARY",
             "qualified_annual_value_eur": qualified_value if qualifies else None,
             "qualified_first_year_value_eur": None,
             "qualified_status": "QUALIFIED_PARTIAL" if qualifies else "NO_SUPPORTED_TOTAL_YET",
@@ -337,6 +351,29 @@ class V2DashboardTests(DashboardTestCase):
         self.assertIn("FOOTPRINT_SCHEMA must be an unquoted", self.app.error[0].value)
         self.assertEqual(self.executed, [])
 
+    def test_realised_per_point_rate_and_observed_list_coverage_render(self):
+        self.run_app()
+        # Portfolio realised unit economics: total revenue / total points (actual, not a forecast).
+        self.assertEqual(self.metric("Revenue / active payment point (annualised)"), "\u20ac80")
+        self.assertEqual(self.metric("Revenue / reporting UID (annualised)"), "\u20ac1,000")
+        self.assertEqual(self.metric("Active payment points in view"), "450")
+        table = self.frame_with("Observed-list coverage")
+        coverage = set(table["Observed-list coverage"])
+        # A labelled subset ratio with its basis - never a bare percentage read as brand coverage.
+        self.assertIn("50.0% of 4 listed (quarantined secondary)", coverage)
+        self.assertIn("No source country list", coverage)
+        # Unobserved merchant shows a status, not a zero rate.
+        self.assertIn("Not observed", set(table["Revenue / active point"]))
+        self.assertNotIn("\u20ac0", set(table["Revenue / active point"]))
+
+    def test_expansion_planner_bands_added_payment_points(self):
+        self.run_app()
+        # Default planner merchant Test Merchant 1: EUR100/active point, EUR1,000/reporting UID;
+        # default 100 added points at 100% capture -> EUR10,000 to EUR100,000 band.
+        self.assertEqual(self.metric("Per active point (annualised)"), "\u20ac100")
+        self.assertEqual(self.metric("Per reporting UID (annualised)"), "\u20ac1,000")
+        self.assertEqual(self.metric("Indicative added revenue (band)"), "\u20ac10,000 \u2013 \u20ac100,000")
+
 
 class LegacyFallbackTests(DashboardTestCase):
     def setUp(self):
@@ -349,8 +386,9 @@ class LegacyFallbackTests(DashboardTestCase):
         self.assertTrue(any("v2 marts not available" in text for text in self.values("caption")))
         self.assertEqual(self.metric("Qualified annual run-rate"), "No supported total yet")
         self.assertEqual(self.metric("Observed revenue (unreconciled)"), "Not observed")
-        summary = self.frame_with("Country coverage")
-        self.assertEqual(set(summary["Country coverage"]), {"LEGACY_COUNT_RATIO_HIDDEN_NOT_SET_COVERAGE"})
+        summary = self.frame_with("Country coverage (gated, complete list)")
+        self.assertEqual(set(summary["Country coverage (gated, complete list)"]),
+                         {"LEGACY_COUNT_RATIO_HIDDEN_NOT_SET_COVERAGE"})
         for table in self.app.dataframe:
             self.assertNotIn("115.4", table.value.astype(str).to_string())
         self.assertTrue(any("Chat needs the v2 marts" in text for text in self.values("info")))

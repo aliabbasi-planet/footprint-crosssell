@@ -103,6 +103,62 @@ def coverage_text(pct: Any, status: Any) -> str:
         return str(status)
 
 
+def observed_list_coverage_text(pct: Any, count: Any, admissibility: Any) -> str:
+    """Reliable observed-list coverage: a subset ratio over the countries a source
+    names. The country count and admissibility travel with it so a sparse secondary
+    list is never read as complete brand coverage."""
+    if is_missing(count):
+        return NOT_AVAILABLE
+    try:
+        listed = int(round(float(count)))
+    except (TypeError, ValueError):
+        return NOT_AVAILABLE
+    if listed <= 0:
+        return "No source country list"
+    adm = "unknown basis" if is_missing(admissibility) else str(admissibility).lower().replace("_", " ")
+    if is_missing(pct):
+        return f"{listed} listed ({adm})"
+    try:
+        value = float(pct)
+    except (TypeError, ValueError):
+        return f"{listed} listed ({adm})"
+    value = max(0.0, min(100.0, value))
+    return f"{value:.1f}% of {listed} listed ({adm})"
+
+
+def blended_rate(revenue: Iterable[Any], points: Iterable[Any]) -> float | None:
+    """Portfolio realised revenue per active payment point = total revenue / total
+    active points. None when either total is unknown or there are no points."""
+    total_revenue = null_safe_sum(revenue)
+    total_points = null_safe_sum(points)
+    if total_revenue is None or total_points is None or total_points <= 0:
+        return None
+    return total_revenue / total_points
+
+
+def expansion_band(
+    rate_per_active_point: Any, rate_per_reporting_uid: Any, points: Any, capture: Any
+) -> dict[str, float] | None:
+    """Transparent planning band for adding comparable PAYMENT POINTS (never
+    stores). Each bound is a realised per-point rate x an explicit point count x an
+    explicit capture fraction - no fabricated denominator, no forecast interval.
+    The low bound uses the per-active-point rate (every added point behaves like the
+    average active point, dormant ones included); the high bound uses the
+    per-reporting-UID rate (every added point generates revenue)."""
+    try:
+        pts = float(points)
+        cap = float(capture)
+    except (TypeError, ValueError):
+        return None
+    if pts < 0 or not 0.0 <= cap <= 1.0:
+        return None
+    values = [float(rate) * pts * cap for rate in (rate_per_active_point, rate_per_reporting_uid)
+              if not is_missing(rate)]
+    if not values:
+        return None
+    return {"low": min(values), "high": max(values), "points": pts, "capture": cap}
+
+
 def withhold_figures(text: str | None) -> str:
     """Mask every quantity in unvalidated prose; figures come only from result rows."""
     if _QUANTITY_WORD_RE.search(text or ""):

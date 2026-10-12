@@ -82,7 +82,26 @@ where (observed_revenue_ttm_eur is null) <> (observed_revenue_status = 'NOT_OBSE
 
 union all
 
+-- Observed-list coverage is a subset ratio: never above 100, and present only
+-- when the source actually names countries (count > 0).
+select 'observed_list_coverage_out_of_range', merchant
+from summary
+where observed_list_coverage_pct > 100
+   or (observed_list_coverage_pct is not null and coalesce(observed_list_country_count, 0) = 0)
+   or (observed_list_country_count > 0 and observed_list_coverage_status = 'NO_OBSERVED_LIST')
+
+union all
+
+-- The realised per-point rate is present exactly when the rate is observed, and
+-- withheld (NULL) when NOT_OBSERVED, so a missing rate is never shown as zero.
+select 'observed_rate_status_mismatch', merchant
+from summary
+where (observed_rate_status = 'NOT_OBSERVED') <> (observed_annual_rate_per_active_point_eur is null)
+
+union all
+
 select 'unsupported_whitespace_in_coverage_mart', merchant
 from {{ ref('mart_footprint_coverage') }}
 where (country_whitespace_count is not null and country_coverage_status not like 'SUPPORTED%')
    or store_coverage_pct is not null
+   or observed_list_coverage_pct > 100

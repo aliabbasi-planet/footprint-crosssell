@@ -264,6 +264,30 @@ tables:
   - name: served_countries
     expr: served_countries
     data_type: NUMBER
+  - name: observed_revenue_ttm_eur
+    expr: observed_revenue_ttm_eur
+    data_type: NUMBER
+    description: Realised Planet revenue in the common window attributed to exactly one
+      merchant. Unreconciled, currency assumed EUR, NULL = not observed (never zero).
+      Never added to opportunity or qualified values.
+  - name: observed_annual_rate_per_active_point_eur
+    expr: observed_annual_rate_per_active_point_eur
+    data_type: NUMBER
+    description: Realised annual revenue per active payment point (source UID), not per
+      store or hotel. A realised unit rate, not a forecast or an independent benchmark.
+  - name: observed_annual_rate_per_reporting_uid_eur
+    expr: observed_annual_rate_per_reporting_uid_eur
+    data_type: NUMBER
+    description: Realised annual revenue per payment point that reported revenue - an
+      upper reference for a point that is actively transacting.
+  - name: reporting_uids
+    expr: reporting_uids
+    data_type: NUMBER
+  - name: observed_rate_status
+    expr: observed_rate_status
+    data_type: VARCHAR
+    description: OBSERVED, OBSERVED_LOW_SUPPORT or NOT_OBSERVED; the rate is NULL when
+      NOT_OBSERVED, never zero.
   - name: observed_revenue_status
     expr: observed_revenue_status
     data_type: VARCHAR
@@ -316,6 +340,31 @@ tables:
   - name: served_exceeds_published_countries
     expr: served_exceeds_published_countries
     data_type: BOOLEAN
+  - name: observed_list_country_count
+    expr: observed_list_country_count
+    data_type: NUMBER
+    description: How many countries the source actually names (admissible or quarantined);
+      0 means no source country list exists.
+  - name: observed_list_coverage_pct
+    expr: observed_list_coverage_pct
+    data_type: NUMBER
+    description: Reliable subset ratio = served INTERSECT named list / named list. Never
+      exceeds 100; NULL only when no list exists. This is coverage of the countries a
+      source names, NOT the full brand universe.
+  - name: observed_list_coverage_status
+    expr: observed_list_coverage_status
+    data_type: VARCHAR
+  - name: observed_list_admissibility
+    expr: observed_list_admissibility
+    data_type: VARCHAR
+    description: ADMISSIBLE, QUARANTINED_SECONDARY, MIXED_ADMISSIBLE_AND_SECONDARY or NONE.
+  - name: served_in_observed_list
+    expr: served_in_observed_list
+    data_type: NUMBER
+  - name: listed_unserved_in_observed_list
+    expr: listed_unserved_in_observed_list
+    data_type: NUMBER
+    description: Countries the source names that Planet does not yet serve (named gaps).
   - name: qualified_status
     expr: qualified_status
     data_type: VARCHAR
@@ -504,10 +553,22 @@ verified_queries:
   question: What is the country coverage and share-of-wallet status for each merchant?
   use_as_onboarding_question: false
   sql: "SELECT\n  merchant,\n  country_list_status,\n  country_coverage_status,\n\
-    \  country_coverage_pct,\n  served_countries,\n  brand_total_countries,\n  brand_countries_qualifier,\n\
+    \  country_coverage_pct,\n  observed_list_coverage_status,\n  observed_list_coverage_pct,\n\
+    \  observed_list_country_count,\n  served_in_observed_list,\n  listed_unserved_in_observed_list,\n\
+    \  observed_list_admissibility,\n  served_countries,\n  brand_total_countries,\n  brand_countries_qualifier,\n\
     \  served_exceeds_published_countries,\n  share_of_wallet_status,\n  brand_as_of_period,\n\
     \  snapshot_id,\n  policy_version\nFROM __steering\nWHERE snapshot_id = 'opta-20261012-v2-r1'\n\
     \  AND policy_version = 'opta-policy-v1-draft'\nORDER BY merchant\n"
+- name: observed_revenue_and_rate_by_merchant
+  question: What is the observed revenue and realised revenue per payment point for
+    each merchant?
+  use_as_onboarding_question: false
+  sql: "SELECT\n  merchant,\n  observed_revenue_ttm_eur,\n  observed_revenue_status,\n\
+    \  active_payment_points,\n  reporting_uids,\n  observed_annual_rate_per_active_point_eur,\n\
+    \  observed_annual_rate_per_reporting_uid_eur,\n  observed_rate_status,\n  currency_status,\n\
+    \  revenue_data_through,\n  snapshot_id,\n  policy_version\nFROM __steering\nWHERE\
+    \ snapshot_id = 'opta-20261012-v2-r1'\n  AND policy_version = 'opta-policy-v1-draft'\n\
+    ORDER BY observed_revenue_ttm_eur DESC NULLS LAST\n"
 - name: published_snapshot
   question: Which snapshot, policy version and data window does this analysis use?
   use_as_onboarding_question: false

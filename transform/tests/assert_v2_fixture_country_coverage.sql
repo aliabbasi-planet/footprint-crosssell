@@ -75,18 +75,20 @@ served as (
 
 expected as (
     select * from (values
-        ('SyntheticMismatch',  'QUARANTINED_LIST', 'NOT_AVAILABLE_QUARANTINED_LIST',         null::number(5,1), null::number, null::number, null::varchar, true,   5),
-        ('PartialChina',       'PARTIAL_LIST',     'NOT_AVAILABLE_PARTIAL_LIST',             null,              null,         1,            'CHINA',       false,  1),
-        ('CompletePending',    'PARTIAL_LIST',     'NOT_AVAILABLE_PARTIAL_LIST',             null,              null,         1,            'SPAIN',       false,  2),
-        ('CompleteReviewed',   'COMPLETE_LIST',    'SUPPORTED_COMPLETE_LIST_REVIEWED',       66.7,              1,            1,            'SPAIN',       false,  2),
-        ('LowerBound',         'PARTIAL_LIST',     'NOT_AVAILABLE_PARTIAL_LIST',             null,              null,         1,            'ITALY',       false,  1),
-        ('ScopeMismatch',      'COMPLETE_LIST',    'NOT_COMPARABLE_SCOPE',                   null,              null,         1,            'ITALY',       false,  2),
-        ('MixedAsOf',          'PARTIAL_LIST',     'NOT_AVAILABLE_PARTIAL_LIST',             null,              null,         1,            'ITALY',       false,  1),
-        ('MixedAdmissibility', 'PARTIAL_LIST',     'NOT_AVAILABLE_PARTIAL_LIST',             null,              null,         0,            null,          false,  1),
-        ('NoList',             'NO_COUNTRY_LIST',  'NOT_AVAILABLE_NO_LIST',                  null,              null,         null,         null,          false,  1)
+        ('SyntheticMismatch',  'QUARANTINED_LIST', 'NOT_AVAILABLE_QUARANTINED_LIST',         null::number(5,1), null::number, null::number, null::varchar, true,   5, 2, 1, 1, 50.0, 'QUARANTINED_SECONDARY'),
+        ('PartialChina',       'PARTIAL_LIST',     'NOT_AVAILABLE_PARTIAL_LIST',             null,              null,         1,            'CHINA',       false,  1, 2, 1, 1, 50.0, 'ADMISSIBLE'),
+        ('CompletePending',    'PARTIAL_LIST',     'NOT_AVAILABLE_PARTIAL_LIST',             null,              null,         1,            'SPAIN',       false,  2, 3, 2, 1, 66.7, 'ADMISSIBLE'),
+        ('CompleteReviewed',   'COMPLETE_LIST',    'SUPPORTED_COMPLETE_LIST_REVIEWED',       66.7,              1,            1,            'SPAIN',       false,  2, 3, 2, 1, 66.7, 'ADMISSIBLE'),
+        ('LowerBound',         'PARTIAL_LIST',     'NOT_AVAILABLE_PARTIAL_LIST',             null,              null,         1,            'ITALY',       false,  1, 2, 1, 1, 50.0, 'ADMISSIBLE'),
+        ('ScopeMismatch',      'COMPLETE_LIST',    'NOT_COMPARABLE_SCOPE',                   null,              null,         1,            'ITALY',       false,  2, 2, 1, 1, 50.0, 'ADMISSIBLE'),
+        ('MixedAsOf',          'PARTIAL_LIST',     'NOT_AVAILABLE_PARTIAL_LIST',             null,              null,         1,            'ITALY',       false,  1, 2, 1, 1, 50.0, 'ADMISSIBLE'),
+        ('MixedAdmissibility', 'PARTIAL_LIST',     'NOT_AVAILABLE_PARTIAL_LIST',             null,              null,         0,            null,          false,  1, 2, 1, 1, 50.0, 'MIXED_ADMISSIBLE_AND_SECONDARY'),
+        ('NoList',             'NO_COUNTRY_LIST',  'NOT_AVAILABLE_NO_LIST',                  null,              null,         null,         null,          false,  1, 0, null, null, null, 'NONE')
     ) as t(merchant, country_list_status, country_coverage_status, country_coverage_pct,
            country_whitespace_count, listed_unserved_country_count, listed_unserved_countries,
-           served_exceeds_published_countries, served_countries)
+           served_exceeds_published_countries, served_countries,
+           observed_list_country_count, served_in_observed_list, listed_unserved_in_observed_list,
+           observed_list_coverage_pct, observed_list_admissibility)
 ),
 
 actual as (
@@ -104,7 +106,10 @@ select
     a.country_coverage_pct      as actual_pct,
     a.country_whitespace_count  as actual_whitespace,
     a.listed_unserved_country_count as actual_listed_unserved,
-    a.listed_unserved_countries as actual_listed_unserved_countries
+    a.listed_unserved_countries as actual_listed_unserved_countries,
+    a.observed_list_country_count   as actual_observed_list_count,
+    a.observed_list_coverage_pct    as actual_observed_list_pct,
+    a.observed_list_admissibility   as actual_observed_list_admissibility
 from expected e
 left join actual a
     on a.merchant = e.merchant
@@ -117,13 +122,20 @@ where a.merchant is null
    or not equal_null(a.listed_unserved_countries, e.listed_unserved_countries)
    or not equal_null(a.served_exceeds_published_countries, e.served_exceeds_published_countries)
    or not equal_null(a.served_countries, e.served_countries)
+   or not equal_null(a.observed_list_country_count, e.observed_list_country_count)
+   or not equal_null(a.served_in_observed_list, e.served_in_observed_list)
+   or not equal_null(a.listed_unserved_in_observed_list, e.listed_unserved_in_observed_list)
+   or not equal_null(a.observed_list_coverage_pct, e.observed_list_coverage_pct)
+   or not equal_null(a.observed_list_admissibility, e.observed_list_admissibility)
    or a.country_coverage_pct > 100
+   or a.observed_list_coverage_pct > 100
 
 union all
 
 select
     'unexpected_merchant_row', a.merchant, null, a.country_list_status, null, a.country_coverage_status,
-    null, a.country_coverage_pct, a.country_whitespace_count, a.listed_unserved_country_count, a.listed_unserved_countries
+    null, a.country_coverage_pct, a.country_whitespace_count, a.listed_unserved_country_count, a.listed_unserved_countries,
+    a.observed_list_country_count, a.observed_list_coverage_pct, a.observed_list_admissibility
 from actual a
 left join expected e
     on e.merchant = a.merchant

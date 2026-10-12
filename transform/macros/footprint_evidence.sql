@@ -191,6 +191,60 @@ unserved as (
     group by 1
 ),
 
+-- Observed-list coverage uses EVERY selected country row (admissible OR
+-- quarantined), so it is a true subset ratio |served INTERSECT named list| /
+-- |named list| that can never exceed 100 and is NULL only when no list exists.
+-- It is a statement about the countries the source NAMES, not the brand universe;
+-- observed_list_admissibility and observed_list_country_count disclose its basis
+-- and size so a sparse secondary list is never mistaken for complete coverage.
+observed_list_distinct as (
+    select distinct merchant, country
+    from {{ list_rows }}
+),
+
+observed_list_stats as (
+    select
+        merchant,
+        count(distinct country)                                         as observed_list_country_count,
+        max(as_of_period)                                               as observed_list_as_of_period,
+        case
+            when count_if(source_admissibility in ('ADMISSIBLE_PRIMARY', 'ADMISSIBLE_REGISTER')) = count(*)
+                                                                        then 'ADMISSIBLE'
+            when count_if(source_admissibility = 'QUARANTINED_SECONDARY') = count(*)
+                                                                        then 'QUARANTINED_SECONDARY'
+            when count_if(source_admissibility in ('ADMISSIBLE_PRIMARY', 'ADMISSIBLE_REGISTER')) > 0
+                                                                        then 'MIXED_ADMISSIBLE_AND_SECONDARY'
+            else 'REQUIRES_REVIEW'
+        end                                                             as observed_list_admissibility
+    from {{ list_rows }}
+    group by 1
+),
+
+observed_served_stats as (
+    select
+        s.merchant,
+        count(distinct iff(ol.country is not null, s.country, null))    as served_in_observed_list_raw,
+        count(distinct iff(ol.country is null, s.country, null))        as served_outside_observed_list_raw
+    from {{ served }} s
+    left join observed_list_distinct ol
+        on ol.merchant = s.merchant
+       and ol.country = s.country
+    group by 1
+),
+
+observed_unserved_stats as (
+    select
+        ol.merchant,
+        count(distinct ol.country)                                          as listed_unserved_in_observed_list_raw,
+        listagg(distinct ol.country, ', ') within group (order by ol.country) as listed_unserved_observed_countries_raw
+    from observed_list_distinct ol
+    left join {{ served }} s
+        on s.merchant = ol.merchant
+       and s.country = ol.country
+    where s.country is null
+    group by 1
+),
+
 assessed as (
     select
         m.merchant,
@@ -203,6 +257,13 @@ assessed as (
         coalesce(ss.served_outside_list_count, 0)       as served_outside_list_count_raw,
         coalesce(u.listed_unserved_country_count, 0)    as listed_unserved_count_raw,
         u.listed_unserved_countries                     as listed_unserved_countries_raw,
+        coalesce(ols.observed_list_country_count, 0)    as observed_list_country_count,
+        ols.observed_list_as_of_period,
+        ols.observed_list_admissibility,
+        coalesce(oss.served_in_observed_list_raw, 0)    as served_in_observed_list_raw,
+        coalesce(oss.served_outside_observed_list_raw, 0) as served_outside_observed_list_raw,
+        coalesce(ous.listed_unserved_in_observed_list_raw, 0) as listed_unserved_in_observed_list_raw,
+        ous.listed_unserved_observed_countries_raw,
         b.brand_total_countries,
         coalesce(
             st.list_country_count > 0
@@ -228,6 +289,9 @@ assessed as (
     left join admissible_stats st on st.merchant = m.merchant
     left join served_stats ss     on ss.merchant = m.merchant
     left join unserved u          on u.merchant = m.merchant
+    left join observed_list_stats ols     on ols.merchant = m.merchant
+    left join observed_served_stats oss   on oss.merchant = m.merchant
+    left join observed_unserved_stats ous on ous.merchant = m.merchant
     left join {{ brand_totals }} b on b.merchant = m.merchant
 ),
 
@@ -284,7 +348,27 @@ select
         round(100 * served_in_list_count_raw / nullif(list_country_count, 0), 1), null)
                                                                         as country_coverage_pct,
     iff(country_coverage_status like 'SUPPORTED%', listed_unserved_count_raw, null)
-                                                                        as country_whitespace_count
+                                                                        as country_whitespace_count,
+    -- Observed-list coverage: reliable subset ratio over the countries the source
+    -- names (admissible OR quarantined), NULL only when no list exists, never >100.
+    observed_list_country_count,
+    iff(observed_list_country_count > 0, observed_list_admissibility, 'NONE')
+                                                                        as observed_list_admissibility,
+    iff(observed_list_country_count > 0, observed_list_as_of_period, null)
+                                                                        as observed_list_as_of_period,
+    iff(observed_list_country_count > 0, served_in_observed_list_raw, null)
+                                                                        as served_in_observed_list,
+    iff(observed_list_country_count > 0, served_outside_observed_list_raw, null)
+                                                                        as served_outside_observed_list,
+    iff(observed_list_country_count > 0, listed_unserved_in_observed_list_raw, null)
+                                                                        as listed_unserved_in_observed_list,
+    iff(observed_list_country_count > 0, listed_unserved_observed_countries_raw, null)
+                                                                        as listed_unserved_observed_countries,
+    iff(observed_list_country_count > 0,
+        round(100.0 * served_in_observed_list_raw / nullif(observed_list_country_count, 0), 1), null)
+                                                                        as observed_list_coverage_pct,
+    iff(observed_list_country_count > 0, 'OBSERVED_LIST_' || observed_list_admissibility, 'NO_OBSERVED_LIST')
+                                                                        as observed_list_coverage_status
 from statused
 {%- endmacro %}
 

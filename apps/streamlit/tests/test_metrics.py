@@ -164,6 +164,36 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(values["Annual value"], "Not available (WITHHELD_UNTIL_ALL_GATES_PASS)")
         self.assertEqual(values["Gate physical_grain"], "UNKNOWN")
 
+    def test_observed_list_coverage_text_is_a_labelled_subset_ratio(self):
+        self.assertEqual(m.observed_list_coverage_text(None, 0, "NONE"), "No source country list")
+        self.assertEqual(m.observed_list_coverage_text(None, None, None), "Not available")
+        self.assertEqual(
+            m.observed_list_coverage_text(50.0, 2, "QUARANTINED_SECONDARY"),
+            "50.0% of 2 listed (quarantined secondary)",
+        )
+        self.assertEqual(m.observed_list_coverage_text(None, 3, "ADMISSIBLE"), "3 listed (admissible)")
+        # A subset ratio can never render above 100, even if a bad value is passed in.
+        self.assertEqual(m.observed_list_coverage_text(150, 4, "ADMISSIBLE"), "100.0% of 4 listed (admissible)")
+
+    def test_blended_rate_divides_total_revenue_by_total_points(self):
+        self.assertEqual(m.blended_rate([100.0, 200.0], [2, 2]), 75.0)
+        self.assertIsNone(m.blended_rate([None], [None]))
+        self.assertIsNone(m.blended_rate([100.0], [0]))
+
+    def test_expansion_band_is_rate_times_points_times_capture(self):
+        band = m.expansion_band(100.0, 300.0, 10, 0.5)
+        self.assertEqual((band["low"], band["high"]), (500.0, 1500.0))
+        full = m.expansion_band(100.0, 300.0, 10, 1.0)
+        self.assertEqual((full["low"], full["high"]), (1000.0, 3000.0))
+        # One missing rate still yields a one-sided band from the other.
+        one = m.expansion_band(None, 300.0, 10, 1.0)
+        self.assertEqual((one["low"], one["high"]), (3000.0, 3000.0))
+        # No rate at all, invalid capture, non-numeric or negative points -> None.
+        self.assertIsNone(m.expansion_band(None, None, 10, 1.0))
+        self.assertIsNone(m.expansion_band(100.0, 300.0, 10, 1.5))
+        self.assertIsNone(m.expansion_band(100.0, 300.0, -1, 0.5))
+        self.assertIsNone(m.expansion_band(100.0, 300.0, "x", 0.5))
+
 
 class CardValidatorTests(unittest.TestCase):
     """The app's ledger re-derivation: only verbatim, in-scope ledger rows are confirmed."""

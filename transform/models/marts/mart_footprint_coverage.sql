@@ -98,6 +98,18 @@ select
     c.listed_unserved_country_count,
     c.served_countries_not_in_list,
     c.served_exceeds_published_countries,
+    -- Observed-list coverage: reliable subset ratio over the countries the source
+    -- names, never >100, NULL only when no list exists. Distinct from the gated
+    -- global country_coverage_pct above.
+    c.observed_list_country_count,
+    c.observed_list_admissibility,
+    c.observed_list_as_of_period,
+    c.served_in_observed_list,
+    c.served_outside_observed_list,
+    c.listed_unserved_in_observed_list,
+    c.listed_unserved_observed_countries,
+    c.observed_list_coverage_pct,
+    c.observed_list_coverage_status,
     t.units_qualifier                                                           as brand_units_qualifier,
     t.countries_qualifier                                                       as brand_countries_qualifier,
     t.country_definition                                                        as brand_country_definition,

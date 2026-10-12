@@ -72,11 +72,18 @@ METHOD = """
   comparable annual net revenue per site-product x approved capture fraction, and only when
   every mandatory gate passes. *Illustrative sensitivity* is the legacy 10/25/100% method.
   *Withheld/unknown* rows carry NULL values and their exact reasons, never zero.
+- **Realised per-point economics (reliable).** Revenue per active payment point and per
+  reporting UID are actual, annualised over the observed window. They are a realised unit rate
+  at payment-point (source-UID) grain, never a per-store figure, and the Expansion planner sizes
+  added *payment points* x an explicit capture - never external store counts. p50/p90 describe
+  the current cohort spread, not a forecast interval.
 - **First-year value** needs approved rollout cohorts. It is shown apart from the annual
   run-rate and never added to it.
-- **Grain.** Internal counts are payment points (source UIDs), not physical sites. Country
-  coverage % exists only for a complete, dated, admissible country list; otherwise its status
-  is shown instead.
+- **Grain.** Internal counts are payment points (source UIDs), not physical sites. Global
+  country coverage % exists only for a complete, dated, admissible country list; otherwise its
+  status is shown. *Observed-list coverage* is a separate, reliable subset ratio over the
+  countries a source names (served INTERSECT list / list), never above 100, carrying its country
+  count and admissibility so a sparse secondary list is never read as complete coverage.
 - **No double counting.** Totals use one snapshot, policy and scenario with one row per
   economic opportunity. Operators reference opportunities and never add value. Shared-UID
   revenue residuals are disclosed per merchant and are not additive.
@@ -294,6 +301,20 @@ with tab_summary:
         help="Sum of qualified_v1 opportunities whose every mandatory gate passed. Not a floor or minimum.")
     kpi(c4, "Qualified first-year", m.fmt_eur(headline["first_year"], "Not modelled"),
         help="Needs approved rollout cohorts. Kept apart from the annual run-rate, never added to it.")
+    r1, r2, r3 = st.columns(3)
+    rate_active = m.blended_rate(col(merchant_view, "observed_revenue_ttm_eur"),
+                                 col(merchant_view, "active_payment_points"))
+    rate_uid = m.blended_rate(col(merchant_view, "observed_revenue_ttm_eur"),
+                              col(merchant_view, "reporting_uids"))
+    kpi(r1, "Revenue / active payment point (annualised)", m.fmt_eur(rate_active, "Not observed"),
+        help="Portfolio realised revenue divided by active payment points (source UIDs, not stores). "
+             "Assumed EUR, unreconciled. A realised unit rate, not a forecast or a per-store figure.")
+    kpi(r2, "Revenue / reporting UID (annualised)", m.fmt_eur(rate_uid, "Not observed"),
+        help="Realised revenue divided by the payment points that actually reported revenue - an upper "
+             "reference for a point that is actively transacting.")
+    kpi(r3, "Active payment points in view",
+        m.fmt_count(m.null_safe_sum(col(merchant_view, "active_payment_points"))),
+        help="Source UIDs with activity, not physical stores or hotels.")
     statuses = col(merchant_view, "observed_revenue_status").fillna("UNKNOWN").value_counts()
     st.caption(
         f"Observed window {first_value(merchant_view, 'observed_revenue_window_start') or 'n/a'} to "
@@ -314,6 +335,11 @@ with tab_summary:
         "Served countries": col(merchant_view, "served_countries"),
         "Observed revenue": col(merchant_view, "observed_revenue_ttm_eur").map(lambda v: m.fmt_eur(v, "Not observed")),
         "Observed status": col(merchant_view, "observed_revenue_status"),
+        "Revenue / active point": col(merchant_view, "observed_annual_rate_per_active_point_eur").map(
+            lambda v: m.fmt_eur(v, "Not observed")),
+        "Revenue / reporting UID": col(merchant_view, "observed_annual_rate_per_reporting_uid_eur").map(
+            lambda v: m.fmt_eur(v, "Not observed")),
+        "Rate support": col(merchant_view, "observed_rate_status"),
         "Data through": col(merchant_view, "revenue_data_through"),
         "Shared-UID residual (not additive)": col(merchant_view, "shared_uid_revenue_residual_eur").map(
             lambda v: m.fmt_eur(v, "None disclosed")),
@@ -321,8 +347,13 @@ with tab_summary:
         "Published unit type": col(merchant_view, "brand_unit_type"),
         "Published units qualifier": col(merchant_view, "brand_units_qualifier"),
         "Published units evidence": col(merchant_view, "brand_units_admissibility"),
-        "Country coverage": [m.coverage_text(p, s) for p, s in zip(
+        "Country coverage (gated, complete list)": [m.coverage_text(p, s) for p, s in zip(
             col(merchant_view, "country_coverage_pct"), col(merchant_view, "country_coverage_status"))],
+        "Observed-list coverage": [m.observed_list_coverage_text(p, c, a) for p, c, a in zip(
+            col(merchant_view, "observed_list_coverage_pct"),
+            col(merchant_view, "observed_list_country_count"),
+            col(merchant_view, "observed_list_admissibility"))],
+        "Listed-unserved (named)": col(merchant_view, "listed_unserved_observed_countries"),
         "Qualified annual": col(merchant_view, "qualified_annual_value_eur").map(
             lambda v: m.fmt_eur(v, m.NO_SUPPORTED_TOTAL)),
         "Qualified first-year": col(merchant_view, "qualified_first_year_value_eur").map(
@@ -380,6 +411,44 @@ with tab_opps:
                 f"Partial subtotal for {', '.join(head['included'])}. Withheld: {', '.join(head['excluded'])}. "
                 "Not a full total, floor or minimum."
             )
+    with st.expander("Expansion planner (realised per-point economics)", icon=":material/calculate:"):
+        st.caption(
+            "Size a hypothetical expansion in PAYMENT POINTS (source UIDs), not stores, from this merchant's "
+            "own realised revenue per point. Every figure is actual data except the two inputs you set. "
+            "This is a transparent sensitivity, not a forecast, floor or Finance-approved total."
+        )
+        planner_opts = m.apply_filters(summary, {"merchant": filters["merchant"]})[0]
+        planner_choices = options(planner_opts, "merchant")
+        if not planner_choices:
+            st.info("No merchant in view to plan.")
+        else:
+            who = st.selectbox("Merchant", planner_choices, key="planner_merchant")
+            prow = planner_opts[planner_opts["merchant"].astype(str) == who].iloc[0]
+            rate_active = prow.get("observed_annual_rate_per_active_point_eur")
+            rate_uid = prow.get("observed_annual_rate_per_reporting_uid_eur")
+            rate_status = prow.get("observed_rate_status")
+            if m.is_missing(rate_active):
+                st.info(f"No observed per-point rate for {who} ({rate_status or 'NOT_OBSERVED'}); nothing to size.")
+            else:
+                pcol, ccol = st.columns(2)
+                added_points = pcol.number_input("Additional comparable payment points", min_value=0,
+                                                 value=100, step=10, key="planner_points")
+                capture_pct = ccol.slider("Capture of the realised rate (%)", 0, 100, 100, key="planner_capture")
+                band = m.expansion_band(rate_active, rate_uid, added_points, capture_pct / 100)
+                b1, b2, b3 = st.columns(3)
+                kpi(b1, "Per active point (annualised)", m.fmt_eur(rate_active, "Not observed"))
+                kpi(b2, "Per reporting UID (annualised)", m.fmt_eur(rate_uid, "Not observed"))
+                kpi(b3, "Indicative added revenue (band)",
+                    "Not computable" if band is None else f"{m.fmt_eur(band['low'])} \u2013 {m.fmt_eur(band['high'])}")
+                st.caption(
+                    f"{who}: {m.fmt_count(prow.get('active_payment_points'))} active points today earning "
+                    f"{m.fmt_eur(prow.get('observed_revenue_ttm_eur'), 'not observed')} (window). Per-point "
+                    f"dispersion p50 {m.fmt_eur(prow.get('observed_annual_uid_p50_eur'))}, "
+                    f"p90 {m.fmt_eur(prow.get('observed_annual_uid_p90_eur'))}. Band = realised rate "
+                    f"\u00d7 {m.fmt_count(added_points)} points \u00d7 {capture_pct}% capture; the low bound uses "
+                    f"the per-active-point rate, the high bound the per-reporting-UID rate. Rate support: "
+                    f"{rate_status}. Currency assumed EUR, unreconciled; not a forecast."
+                )
     if opps.empty:
         st.info("No ledger opportunities match the current filters.")
     else:

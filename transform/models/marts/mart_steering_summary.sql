@@ -60,6 +60,26 @@ observed as (
     group by 1
 ),
 
+-- Per-UID window revenue -> merchant-level reporting-UID count and dispersion for
+-- the realised per-payment-point rate. UID grain (payment points), assumed EUR.
+uid_window as (
+    select merchant, uid, sum(revenue_amount_eur) as uid_window_revenue_eur
+    from fact
+    where attribution_status = 'UNIQUE_MERCHANT'
+    group by 1, 2
+),
+
+uid_stats as (
+    select
+        merchant,
+        count(*)                                                        as reporting_uids,
+        median(uid_window_revenue_eur)                                  as uid_window_p50_eur,
+        percentile_cont(0.9) within group (order by uid_window_revenue_eur) as uid_window_p90_eur,
+        stddev_samp(uid_window_revenue_eur)                             as uid_window_stddev_eur
+    from uid_window
+    group by 1
+),
+
 shared as (
     select
         m.merchant,
@@ -145,6 +165,27 @@ select
     ob.non_country_revenue_eur,
     sh.shared_uid_revenue_residual_eur,
     'UNVERIFIED_ASSUMED_EUR'                                            as currency_status,
+    -- Realised unit economics: Planet's own annual revenue per active payment
+    -- point / per reporting UID, over the common reference window (assumed EUR,
+    -- UID grain, not physical sites). The window is lookback_months long by
+    -- construction, so we annualise by that fixed length (NOT months_observed):
+    -- a merchant with seasonal gaps is never scaled up as if idle months earned.
+    -- dispersion = spread of the EXISTING cohort, not a forecast interval. Size
+    -- any expansion in payment points, never stores.
+    coalesce(us.reporting_uids, 0)                                      as reporting_uids,
+    (ob.observed_revenue_ttm_eur * 12.0 / nullif({{ var('lookback_months', 12) }}, 0)) / nullif(fp.active_payment_points, 0)
+                                                                        as observed_annual_rate_per_active_point_eur,
+    (ob.observed_revenue_ttm_eur * 12.0 / nullif({{ var('lookback_months', 12) }}, 0)) / nullif(us.reporting_uids, 0)
+                                                                        as observed_annual_rate_per_reporting_uid_eur,
+    us.uid_window_p50_eur * 12.0 / nullif({{ var('lookback_months', 12) }}, 0)    as observed_annual_uid_p50_eur,
+    us.uid_window_p90_eur * 12.0 / nullif({{ var('lookback_months', 12) }}, 0)    as observed_annual_uid_p90_eur,
+    us.uid_window_stddev_eur * 12.0 / nullif({{ var('lookback_months', 12) }}, 0) as observed_annual_uid_stddev_eur,
+    'OBSERVED_REVENUE_PER_ACTIVE_PAYMENT_POINT'                         as observed_rate_basis,
+    case
+        when ob.observed_revenue_ttm_eur is null or coalesce(fp.active_payment_points, 0) = 0 then 'NOT_OBSERVED'
+        when coalesce(us.reporting_uids, 0) < {{ var('benchmark_min_reporting_uids', 3) }}    then 'OBSERVED_LOW_SUPPORT'
+        else 'OBSERVED'
+    end                                                                 as observed_rate_status,
     cv.brand_total_units,
     cv.brand_units_qualifier,
     cv.brand_units_admissibility,
@@ -161,6 +202,17 @@ select
     cv.listed_unserved_country_count,
     cv.served_countries_not_in_list,
     cv.served_exceeds_published_countries,
+    -- Observed-list coverage: reliable subset ratio over the countries the source
+    -- names (admissible or quarantined), never >100, NULL only when no list exists.
+    cv.observed_list_country_count,
+    cv.observed_list_admissibility,
+    cv.observed_list_as_of_period,
+    cv.served_in_observed_list,
+    cv.served_outside_observed_list,
+    cv.listed_unserved_in_observed_list,
+    cv.listed_unserved_observed_countries,
+    cv.observed_list_coverage_pct,
+    cv.observed_list_coverage_status,
     lg.qualified_annual_value_eur,
     lg.qualified_first_year_value_eur,
     case
@@ -188,6 +240,7 @@ from merchants m
 cross join window_bounds w
 left join footprint fp on fp.merchant = m.merchant
 left join observed ob  on ob.merchant = m.merchant
+left join uid_stats us on us.merchant = m.merchant
 left join shared sh    on sh.merchant = m.merchant
 left join coverage cv  on cv.merchant = m.merchant
 left join ledger lg    on lg.merchant = m.merchant
