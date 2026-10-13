@@ -601,6 +601,10 @@ class AgentAnswer:
     elapsed_ms: int = 0
     tokens_in: int | None = None
     tokens_out: int | None = None
+    # Secret-redacted, thinking-stripped prose with figures intact. Shown in the UI
+    # as an explicitly agent-generated (not independently re-derived) answer; the
+    # masked `narrative` is still what flows into history/to_turn.
+    narrative_raw: str = ""
 
     @property
     def narrative_validated(self) -> bool:
@@ -1258,6 +1262,7 @@ def _interpret(
         required_missing=required_missing,
         tool_failed=bool(failed),
         narrative=shown,
+        narrative_raw=narrative,
         numbers_withheld=shown != narrative,
         result_cards=shown_cards,
     )

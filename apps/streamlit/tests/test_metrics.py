@@ -45,6 +45,8 @@ def v2_frames(*extra_ledger_rows):
         "MART_STEERING_SUMMARY": [{**pin, "merchant": f"Synthetic {index}"} for index in range(9)],
         "MART_VALUE_LEDGER": [{**pin, "merchant": "A", "scenario_id": "qualified_v1"}, *extra_ledger_rows],
         "MART_EVIDENCE_READINESS": [{**pin, "merchant": "A", "gate_id": "MERCHANT_SCOPE"}],
+        "MART_OPPORTUNITY_INSIGHTS": [{**pin, "merchant": f"Synthetic {index}", "opportunity_rank": index + 1}
+                                      for index in range(9)],
     }
     return {name: pd.DataFrame(values).rename(columns=str.upper) for name, values in rows.items()}
 
@@ -193,6 +195,57 @@ class MetricsTests(unittest.TestCase):
         self.assertIsNone(m.expansion_band(100.0, 300.0, 10, 1.5))
         self.assertIsNone(m.expansion_band(100.0, 300.0, -1, 0.5))
         self.assertIsNone(m.expansion_band(100.0, 300.0, "x", 0.5))
+
+    def test_fmt_eur_compact_scales_large_figures(self):
+        self.assertEqual(m.fmt_eur_compact(7_190_000_000), "\u20ac7.19B")
+        self.assertEqual(m.fmt_eur_compact(838_580_000), "\u20ac838.58M")
+        self.assertEqual(m.fmt_eur_compact(12_300), "\u20ac12.30K")
+        self.assertEqual(m.fmt_eur_compact(950), "\u20ac950")
+        self.assertEqual(m.fmt_eur_compact(None, "Not observed"), "Not observed")
+
+    def test_fmt_pct_keeps_precision_and_status(self):
+        self.assertEqual(m.fmt_pct(0.128), "0.128%")
+        self.assertEqual(m.fmt_pct(0.1, digits=1), "0.1%")
+        self.assertEqual(m.fmt_pct(None, "Not observed"), "Not observed")
+
+    def test_portfolio_economics_totals_and_real_take_rate(self):
+        summary = pd.DataFrame({
+            "observed_gmv_ttm_eur": [1_000_000.0, 3_000_000.0, None],
+            "observed_revenue_ttm_eur": [1000.0, 3000.0, None],
+            "observed_gmv_lifetime_eur": [2_000_000.0, 6_000_000.0, None],
+            "observed_fee_lifetime_eur": [2000.0, 6000.0, None],
+            "observed_transactions_ttm": [10, 30, None],
+            "active_payment_points": [5, 15, 90],
+        })
+        econ = m.portfolio_economics(summary)
+        self.assertEqual(econ["gmv_ttm"], 4_000_000.0)
+        self.assertEqual(econ["fee_ttm"], 4000.0)
+        self.assertEqual(econ["fee_lifetime"], 8000.0)
+        self.assertEqual(econ["transactions_ttm"], 40.0)
+        self.assertEqual(econ["active_payment_points"], 110.0)
+        # Blended take rate is a real ratio: total fee / total GMV.
+        self.assertAlmostEqual(econ["blended_take_rate_pct"], 0.1)
+        # Unknown everywhere stays None, never a false zero or division error.
+        empty = m.portfolio_economics(pd.DataFrame({"observed_gmv_ttm_eur": [None]}))
+        self.assertIsNone(empty["gmv_ttm"])
+        self.assertIsNone(empty["blended_take_rate_pct"])
+
+    def test_gmv_fee_plan_sizes_volume_then_fee(self):
+        plan = m.gmv_fee_plan(100, 100_000.0, 0.1, 1.0)
+        self.assertEqual(plan["added_gmv"], 10_000_000.0)
+        self.assertAlmostEqual(plan["added_fee"], 10_000.0)
+        # Half capture halves both outputs.
+        half = m.gmv_fee_plan(100, 100_000.0, 0.1, 0.5)
+        self.assertEqual(half["added_gmv"], 5_000_000.0)
+        # No take rate -> added GMV still sized, added fee withheld (never implied).
+        no_rate = m.gmv_fee_plan(100, 100_000.0, None, 1.0)
+        self.assertEqual(no_rate["added_gmv"], 10_000_000.0)
+        self.assertIsNone(no_rate["added_fee"])
+        # Invalid capture, missing GMV/point or non-numeric input -> None.
+        self.assertIsNone(m.gmv_fee_plan(100, 100_000.0, 0.1, 1.5))
+        self.assertIsNone(m.gmv_fee_plan(100, None, 0.1, 1.0))
+        self.assertIsNone(m.gmv_fee_plan("x", 100_000.0, 0.1, 1.0))
+        self.assertIsNone(m.gmv_fee_plan(-1, 100_000.0, 0.1, 1.0))
 
 
 class CardValidatorTests(unittest.TestCase):

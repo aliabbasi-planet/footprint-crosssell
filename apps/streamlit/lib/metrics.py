@@ -88,6 +88,31 @@ def fmt_count(value: Any, missing: str = NOT_AVAILABLE) -> str:
         return missing
 
 
+def fmt_eur_compact(value: Any, missing: str = NOT_AVAILABLE) -> str:
+    """Compact EUR for large headline figures: EUR7.19B, EUR838.58M, EUR12.3K."""
+    if is_missing(value):
+        return missing
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return missing
+    sign = "-" if number < 0 else ""
+    number = abs(number)
+    for threshold, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if number >= threshold:
+            return f"{sign}{EUR}{number / threshold:,.2f}{suffix}"
+    return f"{sign}{EUR}{number:,.0f}"
+
+
+def fmt_pct(value: Any, missing: str = NOT_AVAILABLE, digits: int = 3) -> str:
+    if is_missing(value):
+        return missing
+    try:
+        return f"{float(value):.{digits}f}%"
+    except (TypeError, ValueError):
+        return missing
+
+
 def coverage_text(pct: Any, status: Any) -> str:
     """Only an explicitly supported reviewed set metric may render as coverage."""
     if is_missing(status):
@@ -157,6 +182,69 @@ def expansion_band(
     if not values:
         return None
     return {"low": min(values), "high": max(values), "points": pts, "capture": cap}
+
+
+def _series(frame: pd.DataFrame, name: str) -> Iterable[Any]:
+    """A column if present, else empty - keeps the economics helpers DataFrame-safe."""
+    return frame[name] if name in getattr(frame, "columns", []) else []
+
+
+def portfolio_economics(summary: pd.DataFrame) -> dict[str, Any]:
+    """Observed portfolio totals from MART_STEERING_SUMMARY: processed volume (GMV)
+    and Planet fee revenue (TTM and lifetime), transactions and active payment
+    points, plus the blended take rate (total fee / total GMV - a real ratio, not
+    an assumption). Any total stays None when every input is unknown; EUR figures
+    remain unreconciled/assumed-EUR."""
+    gmv_ttm = null_safe_sum(_series(summary, "observed_gmv_ttm_eur"))
+    fee_ttm = null_safe_sum(_series(summary, "observed_revenue_ttm_eur"))
+    gmv_life = null_safe_sum(_series(summary, "observed_gmv_lifetime_eur"))
+    fee_life = null_safe_sum(_series(summary, "observed_fee_lifetime_eur"))
+    take = (100.0 * fee_ttm / gmv_ttm) if (gmv_ttm not in (None, 0) and fee_ttm is not None) else None
+    return {
+        "gmv_ttm": gmv_ttm,
+        "fee_ttm": fee_ttm,
+        "gmv_lifetime": gmv_life,
+        "fee_lifetime": fee_life,
+        "transactions_ttm": null_safe_sum(_series(summary, "observed_transactions_ttm")),
+        "active_payment_points": null_safe_sum(_series(summary, "active_payment_points")),
+        "blended_take_rate_pct": take,
+    }
+
+
+def gmv_fee_plan(added_points: Any, gmv_per_point: Any, take_rate_pct: Any, capture: Any) -> dict[str, Any] | None:
+    """Size adding comparable PAYMENT POINTS (never stores) in GMV -> fee terms.
+    Every element is explicit: added points (user), observed GMV per active point,
+    observed take rate, and a user capture fraction.
+        added_gmv = added_points x gmv_per_point x capture
+        added_fee = added_gmv x take_rate
+    No fabricated denominator and no forecast interval. added_fee is None when the
+    take rate is unknown, so fee is never implied without its ratio."""
+    try:
+        pts = float(added_points)
+        cap = float(capture)
+    except (TypeError, ValueError):
+        return None
+    if pts < 0 or not 0.0 <= cap <= 1.0 or is_missing(gmv_per_point):
+        return None
+    try:
+        per_point = float(gmv_per_point)
+    except (TypeError, ValueError):
+        return None
+    added_gmv = per_point * pts * cap
+    added_fee = None
+    if not is_missing(take_rate_pct):
+        try:
+            added_fee = added_gmv * float(take_rate_pct) / 100.0
+        except (TypeError, ValueError):
+            added_fee = None
+    return {
+        "added_points": pts,
+        "capture": cap,
+        "gmv_per_point": per_point,
+        "added_gmv": added_gmv,
+        "take_rate_pct": None if is_missing(take_rate_pct) else float(take_rate_pct),
+        "added_fee": added_fee,
+    }
 
 
 def withhold_figures(text: str | None) -> str:

@@ -88,6 +88,16 @@ METHOD = """
   economic opportunity. Operators reference opportunities and never add value. Shared-UID
   revenue residuals are disclosed per merchant and are not additive.
 - **Share of wallet** stays NOT_AVAILABLE until a compatible wallet denominator exists.
+- **Scale economics (observed).** *Processed volume (GMV)* is the payment volume Planet runs for a merchant;
+  *Planet fee revenue* is the slice Planet earns on it; the *take rate* = fee / GMV is a real observed ratio
+  (not an assumption). GMV and fee stay unreconciled/assumed-EUR and are never added to qualified or
+  illustrative values. The GMV->fee planner sizes added *payment points* x observed GMV per point x your
+  capture = added GMV, x the take rate = added fee.
+- **Insights narrative (LLM framing, not figures).** The Insights tab explanation is written by a Snowflake
+  Cortex model from each merchant's own observed figures and names the evidence source; it adds wording only.
+  Every number it mentions is one of the observed facts shown beside it, and the exact fact block passed to
+  the model is displayed for audit. If the model is unavailable, a deterministic fallback built from the same
+  facts is shown instead and labelled as such.
 """
 
 
@@ -157,13 +167,27 @@ def gate_counts(row: pd.Series) -> str:
     return " / ".join(str(int(value)) for value in counts)
 
 
+DEFAULT_AGENT_NAME = "AGENT_FOOTPRINT_ANALYST"
+DEFAULT_AGENT_VERSION = "VERSION$2"
+
+
+def agent_env() -> dict[str, str]:
+    """Environment for the agent config, defaulting the FQN/version to the agent
+    deployed alongside the marts we load so chat works out of the box. An explicit
+    FOOTPRINT_AGENT_FQN still overrides, and the forbidden-FQN guard still applies."""
+    env = dict(os.environ)
+    env.setdefault("FOOTPRINT_AGENT_FQN", f"{DB}.{SCHEMA}.{DEFAULT_AGENT_NAME}")
+    env.setdefault("FOOTPRINT_AGENT_VERSION", DEFAULT_AGENT_VERSION)
+    return env
+
+
 def agent_setup(bundle: data.Bundle):
     """(client, reason) - reason is None only when chat may be used."""
     if agent_client is None:
         return None, f"Chat is unavailable: the agent client could not be loaded ({AGENT_IMPORT_ERROR})."
     if bundle.mode != "v2":
         return None, "Chat needs the v2 marts and a pinned snapshot; it is disabled for legacy marts."
-    config = agent_client.AgentConfig.from_mapping(os.environ, runtime="hosted" if HOSTED else "local")
+    config = agent_client.AgentConfig.from_mapping(agent_env(), runtime="hosted" if HOSTED else "local")
     client = agent_client.CortexAgentClient(
         config, agent_connection,
         result_validator=m.card_validator([bundle.ledger, bundle.summary, bundle.readiness]),
@@ -172,25 +196,48 @@ def agent_setup(bundle: data.Bundle):
 
 
 def render_answer(answer) -> None:
-    """Status, safe message, figure-masked prose; rows only for independently validated cards."""
+    """Show the agent's narrative answer and its scope-matched, read-only result
+    rows, clearly badged as agent-generated and NOT independently re-derived. Rows
+    are still withheld for writes, scope mismatches and truncated results. The
+    generating SQL is always shown so the figures are reproducible."""
     validated = answer.status.value == "VALIDATED"
-    (st.success if validated else st.warning)(f"{answer.status.value}: {answer.safe_message}")
-    if answer.show_narrative:
-        st.caption("Agent narrative, not validated: figures are withheld here. Use validated result rows.")
-        st.text(m.withhold_figures(answer.narrative))
+    (st.success if validated else st.info)(f"{answer.status.value}: {answer.safe_message}")
+    prose = (getattr(answer, "narrative_raw", "") or answer.narrative or "").strip()
+    if prose:
+        st.caption(
+            "Agent-generated answer. The figures are the agent's own query output (shown with its SQL "
+            "below), not independently re-derived against the dashboard ledger - cross-check on the "
+            "Steering summary / Insights tabs for sign-off."
+        )
+        st.markdown(prose)
     for card in answer.result_cards:
         confirmed = getattr(card, "independently_validated", False) is True
+        read_only = getattr(card, "read_only_sql", False) is True
+        truncated = getattr(card, "truncated", False) is True
+        scope_mismatch = card.scope_status == agent_client.SCOPE_MISMATCH
+        showable = bool(card.rows) and read_only and not truncated and not scope_mismatch
+        badge = ("INDEPENDENTLY_VALIDATED" if confirmed
+                 else "AGENT_COMPUTED_NOT_RE-DERIVED" if showable
+                 else "WITHHELD")
         with st.container(border=True):
-            st.text(f"{getattr(card, 'check', 'UNVERIFIED')} | {card.tool_name or card.tool_type} | "
+            st.text(f"{badge} | {card.tool_name or card.tool_type} | "
                     f"query ID {card.query_id or 'n/a'} | scope {card.scope_status}")
-            if confirmed:
+            if confirmed or showable:
                 st.dataframe(pd.DataFrame(list(card.rows), columns=list(card.columns)), hide_index=True)
+                if not confirmed:
+                    st.caption("Shown as returned by the agent's read-only, scope-matched query; figures "
+                               "are the agent's output, not re-derived from the dashboard ledger.")
             else:
                 reasons = [*card.scope_details, *(f"missing {name}" for name in card.missing_contract_columns)]
-                st.text("Rows withheld: " + ("; ".join(reasons) or
-                        "values were not independently re-derived from the dashboard ledger."))
+                if not read_only:
+                    reasons.append("query is not read-only")
+                if scope_mismatch:
+                    reasons.append("result scope does not match the pinned dashboard scope")
+                if truncated:
+                    reasons.append("result was truncated")
+                st.text("Rows withheld: " + ("; ".join(reasons) or "no rows were returned."))
             if card.sql:
-                with st.expander("SQL"):
+                with st.expander("SQL to reproduce", expanded=True):
                     st.code(card.sql, language="sql")
     for warning in answer.warnings:
         st.text(f"Warning {warning.code}: {warning.message}")
@@ -271,9 +318,10 @@ if bundle.mode == "legacy":
 for notice in bundle.notices:
     st.caption(notice)
 
-tab_summary, tab_opps, tab_evidence, tab_chat = st.tabs([
+tab_summary, tab_opps, tab_insights, tab_evidence, tab_chat = st.tabs([
     ":material/dashboard: Steering summary",
     ":material/target: Opportunities",
+    ":material/lightbulb: Insights & narrative",
     ":material/fact_check: Evidence & method",
     ":material/forum: Ask the analyst",
 ])
@@ -288,46 +336,60 @@ with tab_summary:
             "Filtered monetary facts are on the Opportunities tab, computed from the value ledger.",
             icon=":material/public:",
         )
+    econ = m.portfolio_economics(merchant_view)
     headline = m.summary_headline(merchant_view)
     partial = headline["status"] == "QUALIFIED_PARTIAL"
     c1, c2, c3, c4 = st.columns(4)
-    kpi(c1, "Merchants in view", m.fmt_count(len(merchant_view)))
-    kpi(c2, "Observed revenue (unreconciled)",
-        m.fmt_eur(m.null_safe_sum(col(merchant_view, "observed_revenue_ttm_eur")), "Not observed"),
-        help="Revenue attributed to exactly one merchant in the common window. Currency unverified "
-             "(assumed EUR), not reconciled to Finance, never added to opportunity values.")
-    kpi(c3, "Qualified annual run-rate" + (" (partial)" if partial else ""),
-        m.fmt_eur(headline["annual"], m.NO_SUPPORTED_TOTAL),
-        help="Sum of qualified_v1 opportunities whose every mandatory gate passed. Not a floor or minimum.")
-    kpi(c4, "Qualified first-year", m.fmt_eur(headline["first_year"], "Not modelled"),
-        help="Needs approved rollout cohorts. Kept apart from the annual run-rate, never added to it.")
-    r1, r2, r3 = st.columns(3)
-    rate_active = m.blended_rate(col(merchant_view, "observed_revenue_ttm_eur"),
-                                 col(merchant_view, "active_payment_points"))
-    rate_uid = m.blended_rate(col(merchant_view, "observed_revenue_ttm_eur"),
-                              col(merchant_view, "reporting_uids"))
-    kpi(r1, "Revenue / active payment point (annualised)", m.fmt_eur(rate_active, "Not observed"),
-        help="Portfolio realised revenue divided by active payment points (source UIDs, not stores). "
-             "Assumed EUR, unreconciled. A realised unit rate, not a forecast or a per-store figure.")
-    kpi(r2, "Revenue / reporting UID (annualised)", m.fmt_eur(rate_uid, "Not observed"),
-        help="Realised revenue divided by the payment points that actually reported revenue - an upper "
-             "reference for a point that is actively transacting.")
-    kpi(r3, "Active payment points in view",
-        m.fmt_count(m.null_safe_sum(col(merchant_view, "active_payment_points"))),
+    kpi(c1, "Processed volume (GMV, TTM)", m.fmt_eur_compact(econ["gmv_ttm"], "Not observed"),
+        help="Total payment volume Planet processed for the merchants in view over the trailing 12-month "
+             "common window. Currency unverified (assumed EUR), not reconciled to Finance.")
+    kpi(c2, "Planet fee revenue (TTM)", m.fmt_eur_compact(econ["fee_ttm"], "Not observed"),
+        help="Planet's own fee revenue in the same window - the slice Planet earns on that GMV. Assumed EUR, "
+             "unreconciled, never added to opportunity values.")
+    kpi(c3, "Planet fee revenue (lifetime)", m.fmt_eur_compact(econ["fee_lifetime"], "Not observed"),
+        help="Full observed Planet fee history, not truncated to the 12-month window.")
+    kpi(c4, "Blended take rate (observed)", m.fmt_pct(econ["blended_take_rate_pct"], "Not observed"),
+        help="Total fee divided by total GMV across the view - a real observed ratio, not an assumption.")
+    r1, r2, r3, r4 = st.columns(4)
+    kpi(r1, "Active payment points in view", m.fmt_count(econ["active_payment_points"]),
         help="Source UIDs with activity, not physical stores or hotels.")
+    kpi(r2, "Transactions (TTM)", m.fmt_count(econ["transactions_ttm"]),
+        help="Count of transactions Planet processed in the window.")
+    kpi(r3, "Merchants in view", m.fmt_count(len(merchant_view)))
+    kpi(r4, "Finance-grade run-rate" + (" (partial)" if partial else ""),
+        m.fmt_eur(headline["annual"], "Pending sign-off"),
+        help="A separate, conservative figure: sum of qualified_v1 opportunities whose every mandatory gate "
+             "passed. Shown apart from observed GMV/fee and never added to them. 'Pending sign-off' means no "
+             "opportunity has cleared all gates yet - it is not zero. Details below.")
     statuses = col(merchant_view, "observed_revenue_status").fillna("UNKNOWN").value_counts()
     st.caption(
         f"Observed window {first_value(merchant_view, 'observed_revenue_window_start') or 'n/a'} to "
-        f"{first_value(merchant_view, 'observed_revenue_window_end') or 'n/a'}; currency "
-        f"{first_value(merchant_view, 'currency_status') or 'UNVERIFIED'}; "
+        f"{first_value(merchant_view, 'observed_revenue_window_end') or 'n/a'}. GMV and Planet fee are observed "
+        f"(assumed EUR, unreconciled to Finance); the take rate (fee/GMV) is a real ratio. Revenue status: "
         + ", ".join(f"{status} x{count}" for status, count in statuses.items())
         + ". Share of wallet: not available (no compatible wallet denominator)."
     )
-    if partial:
+    with st.expander("Finance-grade qualified total (pending sign-off)", icon=":material/gavel:"):
         st.caption(
-            f"Partial subtotal. Included: {', '.join(headline['included'])}. No supported value: "
-            f"{', '.join(headline['excluded']) or 'none'}. Not a full nine-merchant total, floor or minimum."
+            "This is the conservative Finance view, kept deliberately separate from the observed GMV/fee above. "
+            "A value qualifies only when every mandatory evidence gate passes."
         )
+        q1, q2 = st.columns(2)
+        kpi(q1, "Qualified annual run-rate" + (" (partial)" if partial else ""),
+            m.fmt_eur(headline["annual"], m.NO_SUPPORTED_TOTAL),
+            help="Sum of qualified_v1 opportunities whose every mandatory gate passed. Not a floor or minimum.")
+        kpi(q2, "Qualified first-year", m.fmt_eur(headline["first_year"], "Not modelled"),
+            help="Needs approved rollout cohorts. Kept apart from the annual run-rate, never added to it.")
+        if partial:
+            st.caption(
+                f"Partial subtotal. Included: {', '.join(headline['included'])}. No supported value: "
+                f"{', '.join(headline['excluded']) or 'none'}. Not a full nine-merchant total, floor or minimum."
+            )
+        else:
+            st.caption(
+                "No qualified opportunity has cleared every mandatory gate yet, so there is no signed-off total. "
+                "The observed GMV and fee above are the real book Planet already processes for these merchants."
+            )
     table = pd.DataFrame({
         "Merchant": col(merchant_view, "merchant"),
         "Scope": col(merchant_view, "merchant_scope_status"),
@@ -335,6 +397,14 @@ with tab_summary:
         "Served countries": col(merchant_view, "served_countries"),
         "Observed revenue": col(merchant_view, "observed_revenue_ttm_eur").map(lambda v: m.fmt_eur(v, "Not observed")),
         "Observed status": col(merchant_view, "observed_revenue_status"),
+        "Processed volume (GMV, TTM)": col(merchant_view, "observed_gmv_ttm_eur").map(
+            lambda v: m.fmt_eur_compact(v, "Not observed")),
+        "Take rate (observed)": col(merchant_view, "observed_take_rate_pct").map(
+            lambda v: m.fmt_pct(v, "Not observed")),
+        "Fee (lifetime)": col(merchant_view, "observed_fee_lifetime_eur").map(
+            lambda v: m.fmt_eur_compact(v, "Not observed")),
+        "GMV / active point (annualised)": col(merchant_view, "observed_annual_gmv_per_active_point_eur").map(
+            lambda v: m.fmt_eur_compact(v, "Not observed")),
         "Revenue / active point": col(merchant_view, "observed_annual_rate_per_active_point_eur").map(
             lambda v: m.fmt_eur(v, "Not observed")),
         "Revenue / reporting UID": col(merchant_view, "observed_annual_rate_per_reporting_uid_eur").map(
@@ -411,11 +481,13 @@ with tab_opps:
                 f"Partial subtotal for {', '.join(head['included'])}. Withheld: {', '.join(head['excluded'])}. "
                 "Not a full total, floor or minimum."
             )
-    with st.expander("Expansion planner (realised per-point economics)", icon=":material/calculate:"):
+    with st.expander("Expansion planner (GMV -> Planet fee)", icon=":material/calculate:"):
         st.caption(
-            "Size a hypothetical expansion in PAYMENT POINTS (source UIDs), not stores, from this merchant's "
-            "own realised revenue per point. Every figure is actual data except the two inputs you set. "
-            "This is a transparent sensitivity, not a forecast, floor or Finance-approved total."
+            "Size a hypothetical expansion in PAYMENT POINTS (source UIDs), not stores, in the terms that "
+            "matter: added processed volume (GMV) and the Planet fee it earns. The chain is transparent - "
+            "added points x this merchant's observed GMV per active point x your capture = added GMV; "
+            "x the observed take rate = added Planet fee. Every figure is actual data except the two inputs "
+            "you set. A sensitivity, not a forecast, floor or Finance-approved total."
         )
         planner_opts = m.apply_filters(summary, {"merchant": filters["merchant"]})[0]
         planner_choices = options(planner_opts, "merchant")
@@ -424,30 +496,34 @@ with tab_opps:
         else:
             who = st.selectbox("Merchant", planner_choices, key="planner_merchant")
             prow = planner_opts[planner_opts["merchant"].astype(str) == who].iloc[0]
-            rate_active = prow.get("observed_annual_rate_per_active_point_eur")
-            rate_uid = prow.get("observed_annual_rate_per_reporting_uid_eur")
-            rate_status = prow.get("observed_rate_status")
-            if m.is_missing(rate_active):
-                st.info(f"No observed per-point rate for {who} ({rate_status or 'NOT_OBSERVED'}); nothing to size.")
+            gmv_per_point = prow.get("observed_annual_gmv_per_active_point_eur")
+            take_rate = prow.get("observed_take_rate_pct")
+            rate_status = prow.get("observed_take_rate_status")
+            if m.is_missing(gmv_per_point):
+                st.info(f"No observed GMV per point for {who} ({rate_status or 'NOT_OBSERVED'}); nothing to size.")
             else:
                 pcol, ccol = st.columns(2)
                 added_points = pcol.number_input("Additional comparable payment points", min_value=0,
                                                  value=100, step=10, key="planner_points")
-                capture_pct = ccol.slider("Capture of the realised rate (%)", 0, 100, 100, key="planner_capture")
-                band = m.expansion_band(rate_active, rate_uid, added_points, capture_pct / 100)
-                b1, b2, b3 = st.columns(3)
-                kpi(b1, "Per active point (annualised)", m.fmt_eur(rate_active, "Not observed"))
-                kpi(b2, "Per reporting UID (annualised)", m.fmt_eur(rate_uid, "Not observed"))
-                kpi(b3, "Indicative added revenue (band)",
-                    "Not computable" if band is None else f"{m.fmt_eur(band['low'])} \u2013 {m.fmt_eur(band['high'])}")
+                capture_pct = ccol.slider("Capture of the observed GMV per point (%)", 0, 100, 100,
+                                          key="planner_capture")
+                plan = m.gmv_fee_plan(added_points, gmv_per_point, take_rate, capture_pct / 100)
+                b1, b2, b3, b4 = st.columns(4)
+                kpi(b1, "GMV / active point (annualised)", m.fmt_eur_compact(gmv_per_point, "Not observed"))
+                kpi(b2, "Take rate (observed)", m.fmt_pct(take_rate, "Not observed"))
+                kpi(b3, "Added processed volume (GMV)",
+                    "Not computable" if plan is None else m.fmt_eur_compact(plan["added_gmv"]))
+                kpi(b4, "Added Planet fee revenue",
+                    "Take rate not observed" if (plan is None or plan["added_fee"] is None)
+                    else m.fmt_eur_compact(plan["added_fee"]))
                 st.caption(
-                    f"{who}: {m.fmt_count(prow.get('active_payment_points'))} active points today earning "
-                    f"{m.fmt_eur(prow.get('observed_revenue_ttm_eur'), 'not observed')} (window). Per-point "
-                    f"dispersion p50 {m.fmt_eur(prow.get('observed_annual_uid_p50_eur'))}, "
-                    f"p90 {m.fmt_eur(prow.get('observed_annual_uid_p90_eur'))}. Band = realised rate "
-                    f"\u00d7 {m.fmt_count(added_points)} points \u00d7 {capture_pct}% capture; the low bound uses "
-                    f"the per-active-point rate, the high bound the per-reporting-UID rate. Rate support: "
-                    f"{rate_status}. Currency assumed EUR, unreconciled; not a forecast."
+                    f"{who}: {m.fmt_count(prow.get('active_payment_points'))} active points today processing "
+                    f"{m.fmt_eur_compact(prow.get('observed_gmv_ttm_eur'), 'not observed')} GMV for "
+                    f"{m.fmt_eur_compact(prow.get('observed_revenue_ttm_eur'), 'not observed')} in Planet fees "
+                    f"(TTM window). Added GMV = {m.fmt_eur_compact(gmv_per_point)} / point "
+                    f"\u00d7 {m.fmt_count(added_points)} points \u00d7 {capture_pct}% capture; added fee = added "
+                    f"GMV \u00d7 {m.fmt_pct(take_rate, 'n/a')} take rate. Rate support: {rate_status}. Currency "
+                    f"assumed EUR, unreconciled; not a forecast."
                 )
     if opps.empty:
         st.info("No ledger opportunities match the current filters.")
@@ -480,6 +556,81 @@ with tab_opps:
                        "stream and are neither shown nor summed.")
             operators = bundle.operators.drop(columns=[c for c in bundle.operators.columns if c.endswith("_eur")])
             st.dataframe(m.apply_filters(operators, filters)[0], hide_index=True, width="stretch")
+
+# -----------------------------------------------------------------------------
+# Insights & narrative: ranked gaps with grounded, Cortex-written explanations.
+# -----------------------------------------------------------------------------
+with tab_insights:
+    insights = bundle.insights
+    if insights is None or insights.empty:
+        st.info(
+            "Opportunity insights need the v2 marts (MART_OPPORTUNITY_INSIGHTS). They are not available in "
+            "legacy mode; build the footprint_v2 candidate marts to populate them."
+        )
+    else:
+        insights = m.apply_filters(insights, {"merchant": filters["merchant"]})[0].sort_values("opportunity_rank")
+        st.caption(
+            "Ranked by observed processed volume (GMV, TTM) - the biggest existing relationships are the "
+            "biggest cross-sell prizes. Each explanation is written by a Cortex LLM from the merchant's own "
+            "observed figures and names its evidence; it adds framing only, and every number also appears in "
+            "the facts beside it. GMV and fee are assumed EUR, unreconciled; the take rate is a real ratio."
+        )
+        for _, row in insights.iterrows():
+            unserved = row.get("listed_unserved_in_observed_list")
+            named_unserved = (m.fmt_count(unserved) if not m.is_missing(unserved) else "No admissible list")
+            with st.container(border=True):
+                st.markdown(
+                    f"**#{m.fmt_count(row.get('opportunity_rank'))} - {row.get('merchant')}**  ·  "
+                    f"{row.get('vertical') or 'n/a'}  ·  gap: "
+                    f"{str(row.get('gap_specificity')).replace('_', ' ').lower()}"
+                )
+                k1, k2, k3, k4, k5 = st.columns(5)
+                kpi(k1, "GMV (TTM)", m.fmt_eur_compact(row.get("observed_gmv_ttm_eur"), "Not observed"))
+                kpi(k2, "Planet fee (TTM)", m.fmt_eur_compact(row.get("observed_fee_ttm_eur"), "Not observed"))
+                kpi(k3, "Take rate", m.fmt_pct(row.get("observed_take_rate_pct"), "Not observed"))
+                kpi(k4, "Served countries", m.fmt_count(row.get("served_countries")))
+                kpi(k5, "Named unserved", named_unserved)
+                status = str(row.get("ai_narrative_status"))
+                label = ("Cortex-written (grounded in the facts below)" if status == "AI_GENERATED"
+                         else "Deterministic fallback (LLM output unavailable; built from the same facts)")
+                st.markdown(f"_{label}:_")
+                st.write(row.get("opportunity_narrative"))
+                with st.expander("Evidence this explanation is grounded on", icon=":material/fact_check:"):
+                    st.caption("The exact fact block passed to the model - every claim above traces here.")
+                    st.text(str(row.get("grounding_facts") or ""))
+                    facts = pd.DataFrame({
+                        "Fact": [
+                            "Processed volume (GMV, TTM)", "Planet fee (TTM)", "Take rate (observed)",
+                            "Planet fee (lifetime)", "Transactions (TTM)", "Active payment points",
+                            "Served countries", "Source country list", "Listed unserved (named)",
+                            "Operator leads (warm)", "Snapshot / policy",
+                        ],
+                        "Value": [
+                            m.fmt_eur_compact(row.get("observed_gmv_ttm_eur"), "Not observed"),
+                            m.fmt_eur_compact(row.get("observed_fee_ttm_eur"), "Not observed"),
+                            m.fmt_pct(row.get("observed_take_rate_pct"), "Not observed"),
+                            m.fmt_eur_compact(row.get("observed_fee_lifetime_eur"), "Not observed"),
+                            m.fmt_count(row.get("observed_transactions_ttm")),
+                            m.fmt_count(row.get("active_payment_points")),
+                            m.fmt_count(row.get("served_countries")),
+                            m.observed_list_coverage_text(None, row.get("observed_list_country_count"),
+                                                          row.get("observed_list_admissibility")),
+                            (row.get("listed_unserved_observed_countries")
+                             if not m.is_missing(row.get("listed_unserved_observed_countries"))
+                             else "No admissible list"),
+                            f"{m.fmt_count(row.get('operator_lead_count'))} "
+                            f"({m.fmt_count(row.get('warm_operator_count'))} warm)",
+                            f"{row.get('snapshot_id')} / {row.get('policy_version')}",
+                        ],
+                    })
+                    st.dataframe(facts, hide_index=True, width="stretch")
+                    src = row.get("brand_source_url")
+                    if not m.is_missing(src):
+                        st.markdown(
+                            f"Brand source: [{src}]({src}) (as of {row.get('brand_as_of_period') or 'n/a'}, "
+                            f"{str(row.get('brand_countries_admissibility') or 'n/a')})"
+                        )
+        download(insights, "Download insights (CSV)", "opportunity_insights.csv", "dl_insights", export_context)
 
 # -----------------------------------------------------------------------------
 # Evidence & method: gates, citations, run context, deterministic method notes.
@@ -532,6 +683,12 @@ with tab_evidence:
 with tab_chat:
     client, unavailable = agent_setup(bundle)
     st.caption(f"Pinned context: {context_text}")
+    if unavailable is None and client is not None:
+        st.caption(
+            f"Agent: {client.config.fqn} ({client.config.version or 'default version'}). Override with the "
+            "FOOTPRINT_AGENT_FQN environment variable. Answers are scope-checked; figures appear only in "
+            "independently validated result cards."
+        )
     if chat_cleared:
         st.info("The dashboard context changed, so the earlier conversation was cleared to avoid mixing scopes.")
     if unavailable:

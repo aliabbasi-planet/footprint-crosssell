@@ -1,10 +1,5 @@
 name: SV_FOOTPRINT_REVENUE
-description: 'Footprint cross-sell candidate over the footprint-v2.0 marts that the
-  dashboard reads for the nine PoC merchants. Monetary values exist only as qualified-scenario
-  facts and metrics: NULL means no supported total yet, never zero. Every _EUR value
-  is UNVERIFIED_ASSUMED_EUR until Finance reconciles currency. Never combine snapshots,
-  scenarios or policy versions; operators never add value; true share of wallet is
-  NOT_AVAILABLE.'
+description: 'Footprint cross-sell candidate over the footprint-v2.0 marts that the dashboard reads for the nine PoC merchants. Observed sizing (processed volume (GMV), Planet fee, take rate, transactions and active payment points) lives in the steering and insights tables and is unreconciled and assumed EUR (UNVERIFIED_ASSUMED_EUR); take rate is an observed fee/GMV ratio, not profit. The qualified value ledger is the separate signed-off view where NULL means no supported total yet, never zero. Never combine snapshots, scenarios or policy versions; operators never add value; true share of wallet is NOT_AVAILABLE.'
 tables:
 - name: ledger
   synonyms:
@@ -270,6 +265,59 @@ tables:
     description: Realised Planet revenue in the common window attributed to exactly one
       merchant. Unreconciled, currency assumed EUR, NULL = not observed (never zero).
       Never added to opportunity or qualified values.
+  - name: observed_gmv_ttm_eur
+    expr: observed_gmv_ttm_eur
+    data_type: NUMBER
+    synonyms:
+    - processed volume
+    - GMV
+    - gross merchandise value
+    - throughput
+    description: Payment volume (GMV) Planet processed for the merchant in the common
+      window - the merchant's throughput, far larger than Planet's fee. Assumed EUR,
+      unreconciled, NULL = not observed.
+  - name: observed_take_rate_pct
+    expr: observed_take_rate_pct
+    data_type: NUMBER
+    synonyms:
+    - take rate
+    - fee rate
+    - revenue margin
+    description: Observed take rate = 100 x Planet fee / GMV in the window. A real ratio
+      derived from observed figures, not an assumption. NULL when GMV is not observed.
+  - name: observed_take_rate_status
+    expr: observed_take_rate_status
+    data_type: VARCHAR
+    description: OBSERVED or NOT_OBSERVED; the take rate is NULL when NOT_OBSERVED.
+  - name: observed_fee_lifetime_eur
+    expr: observed_fee_lifetime_eur
+    data_type: NUMBER
+    synonyms:
+    - lifetime fee
+    - lifetime revenue
+    description: Planet fee revenue over the full unwindowed history (not truncated to
+      the common window). Assumed EUR, unreconciled.
+  - name: observed_gmv_lifetime_eur
+    expr: observed_gmv_lifetime_eur
+    data_type: NUMBER
+    synonyms:
+    - lifetime GMV
+    - lifetime processed volume
+    description: Payment volume (GMV) Planet processed over the full unwindowed history.
+      Assumed EUR, unreconciled.
+  - name: observed_transactions_ttm
+    expr: observed_transactions_ttm
+    data_type: NUMBER
+    synonyms:
+    - transactions
+    - transaction count
+    description: Count of transactions Planet processed for the merchant in the common
+      window.
+  - name: observed_annual_gmv_per_active_point_eur
+    expr: observed_annual_gmv_per_active_point_eur
+    data_type: NUMBER
+    description: Annualised GMV per active payment point (source UID), not per store or
+      hotel. Used to size added volume from added payment points.
   - name: observed_annual_rate_per_active_point_eur
     expr: observed_annual_rate_per_active_point_eur
     data_type: NUMBER
@@ -522,6 +570,218 @@ tables:
   - name: revenue_data_through_max
     expr: revenue_data_through_max
     data_type: DATE
+- name: insights
+  synonyms:
+  - opportunities
+  - ranked opportunities
+  - cross-sell opportunities
+  - prize
+  - whitespace
+  - where to start
+  description: MART_OPPORTUNITY_INSIGHTS - one row per PoC merchant, ranked by observed
+    processed volume (GMV, trailing 12 months), with observed Planet fee and take rate,
+    the named unserved countries (or a flag that no admissible country list exists yet),
+    warm operator leads, and a grounded plain-language narrative. All monetary values
+    are observed, unreconciled and assumed EUR. This is the default source for sizing
+    and top-opportunity questions. Counts are per merchant and must not be summed across
+    merchants.
+  base_table:
+    database: DEV_PRESENTATION_AAB
+    schema: CROSSSELL_FOOTPRINT_OPTA
+    table: MART_OPPORTUNITY_INSIGHTS
+  primary_key:
+    columns:
+    - merchant
+  dimensions:
+  - name: merchant
+    expr: merchant
+    data_type: VARCHAR
+    synonyms:
+    - brand
+    - customer
+  - name: vertical
+    expr: vertical
+    data_type: VARCHAR
+  - name: opportunity_rank
+    expr: opportunity_rank
+    data_type: NUMBER
+    synonyms:
+    - rank
+    - ranking
+    description: 1 is the largest observed relationship by processed volume (GMV, trailing
+      12 months). Order by this ascending for top opportunities.
+  - name: opportunity_score
+    expr: opportunity_score
+    data_type: NUMBER
+    description: The ranking signal; equals observed GMV (trailing 12 months) in EUR.
+      Basis recorded in opportunity_score_basis.
+  - name: gap_specificity
+    expr: gap_specificity
+    data_type: VARCHAR
+    synonyms:
+    - gap type
+    description: NAMED_COUNTRY_GAPS when specific unserved countries are listed, LISTED_FOOTPRINT_FULLY_SERVED
+      when the admissible list is fully served, or NO_ADMISSIBLE_COUNTRY_LIST when no
+      per-country list exists yet (an Option-A discovery task, not zero whitespace).
+  - name: observed_gmv_ttm_eur
+    expr: observed_gmv_ttm_eur
+    data_type: NUMBER
+    synonyms:
+    - processed volume
+    - GMV
+    - throughput
+    description: Payment volume (GMV) Planet processed for the merchant in the trailing
+      12 months - the merchant throughput, far larger than Planet fee. Assumed EUR, unreconciled,
+      NULL = not observed.
+  - name: observed_fee_ttm_eur
+    expr: observed_fee_ttm_eur
+    data_type: NUMBER
+    synonyms:
+    - fee revenue
+    - Planet fee
+    - revenue
+    description: Planet fee revenue in the trailing 12 months attributed to one merchant.
+      Assumed EUR, unreconciled, NULL = not observed.
+  - name: observed_take_rate_pct
+    expr: observed_take_rate_pct
+    data_type: NUMBER
+    synonyms:
+    - take rate
+    - fee rate
+    description: Observed take rate = 100 x Planet fee / GMV in the window. A real ratio
+      from observed figures, not profit and not an assumption. NULL when GMV is not observed.
+  - name: observed_take_rate_status
+    expr: observed_take_rate_status
+    data_type: VARCHAR
+  - name: observed_fee_lifetime_eur
+    expr: observed_fee_lifetime_eur
+    data_type: NUMBER
+    synonyms:
+    - lifetime fee
+    description: Planet fee revenue over the full unwindowed history. Assumed EUR, unreconciled.
+  - name: observed_gmv_lifetime_eur
+    expr: observed_gmv_lifetime_eur
+    data_type: NUMBER
+    synonyms:
+    - lifetime GMV
+  - name: observed_transactions_ttm
+    expr: observed_transactions_ttm
+    data_type: NUMBER
+    synonyms:
+    - transactions
+  - name: observed_annual_gmv_per_active_point_eur
+    expr: observed_annual_gmv_per_active_point_eur
+    data_type: NUMBER
+    description: Annualised GMV per active payment point. Used to size added volume from
+      added payment points.
+  - name: observed_annual_rate_per_active_point_eur
+    expr: observed_annual_rate_per_active_point_eur
+    data_type: NUMBER
+  - name: active_payment_points
+    expr: active_payment_points
+    data_type: NUMBER
+    description: Active source UIDs (payment points), not physical sites.
+  - name: served_countries
+    expr: served_countries
+    data_type: NUMBER
+    description: Count of countries Planet already serves for the merchant.
+  - name: observed_list_country_count
+    expr: observed_list_country_count
+    data_type: NUMBER
+    description: Countries named by the admissible external source for the brand (0 when
+      no admissible list exists).
+  - name: observed_list_admissibility
+    expr: observed_list_admissibility
+    data_type: VARCHAR
+  - name: observed_list_as_of_period
+    expr: observed_list_as_of_period
+    data_type: VARCHAR
+  - name: served_in_observed_list
+    expr: served_in_observed_list
+    data_type: NUMBER
+  - name: listed_unserved_in_observed_list
+    expr: listed_unserved_in_observed_list
+    data_type: NUMBER
+    synonyms:
+    - unserved countries
+    - whitespace count
+    description: Count of named countries the source lists that Planet does not yet serve
+      - the concrete expansion targets.
+  - name: listed_unserved_observed_countries
+    expr: listed_unserved_observed_countries
+    data_type: VARCHAR
+    synonyms:
+    - unserved country names
+    - named gaps
+    description: Comma-separated names of the unserved listed countries (the specific
+      whitespace), or NULL when none are named.
+  - name: country_list_status
+    expr: country_list_status
+    data_type: VARCHAR
+  - name: brand_total_countries
+    expr: brand_total_countries
+    data_type: NUMBER
+    description: Brand self-reported country count (unverified published figure, possibly
+      a different country definition). Not a reliable gap on its own.
+  - name: brand_countries_admissibility
+    expr: brand_countries_admissibility
+    data_type: VARCHAR
+  - name: brand_source_url
+    expr: brand_source_url
+    data_type: VARCHAR
+  - name: brand_as_of_period
+    expr: brand_as_of_period
+    data_type: VARCHAR
+  - name: operator_lead_count
+    expr: operator_lead_count
+    data_type: NUMBER
+    synonyms:
+    - operator leads
+    description: Distinct operators (airport, mall or travel-retail landlords) referenced
+      as introduction paths for this merchant. Operators never add value, only warmth.
+  - name: warm_operator_count
+    expr: warm_operator_count
+    data_type: NUMBER
+    synonyms:
+    - warm leads
+    description: Of the operator leads, how many are already Planet clients (warm introductions).
+  - name: operator_open_gap_countries
+    expr: operator_open_gap_countries
+    data_type: NUMBER
+  - name: ai_narrative_status
+    expr: ai_narrative_status
+    data_type: VARCHAR
+    description: AI_GENERATED when the LLM framing was used, or TEMPLATED_FALLBACK when
+      the deterministic sentence was used.
+  - name: opportunity_narrative
+    expr: opportunity_narrative
+    data_type: VARCHAR
+    synonyms:
+    - narrative
+    - reason
+    - explanation
+    description: Plain-language reason this merchant is an opportunity. Framing only -
+      every number in it is one of the observed facts in grounding_facts.
+  - name: grounding_facts
+    expr: grounding_facts
+    data_type: VARCHAR
+    description: The exact auditable fact block the narrative is built from. Only observed
+      figures, nothing fabricated.
+  - name: opportunity_score_basis
+    expr: opportunity_score_basis
+    data_type: VARCHAR
+    description: Always OBSERVED_GMV_TTM_EUR - the rank is by observed processed volume.
+  - name: currency_status
+    expr: currency_status
+    data_type: VARCHAR
+    description: Always UNVERIFIED_ASSUMED_EUR - monetary values assume EUR until Finance
+      reconciles.
+  - name: snapshot_id
+    expr: snapshot_id
+    data_type: VARCHAR
+  - name: policy_version
+    expr: policy_version
+    data_type: VARCHAR
 verified_queries:
 - name: qualified_value_by_merchant
   question: What is the qualified annual run-rate value for each merchant?
@@ -576,3 +836,35 @@ verified_queries:
     \  revenue_window_start,\n  revenue_window_end,\n  revenue_data_through_max,\n\
     \  evidence_latest_as_of,\n  ledger_rows,\n  qualified_ledger_rows\nFROM __run_context\n\
     WHERE snapshot_id = 'opta-20261012-v2-r1'\n  AND policy_version = 'opta-policy-v1-draft'\n"
+- name: gmv_fee_and_take_rate_by_merchant
+  question: How much payment volume (GMV) does Planet process for each merchant, and
+    what fee and take rate does it earn?
+  use_as_onboarding_question: true
+  sql: "SELECT\n  merchant,\n  observed_gmv_ttm_eur,\n  observed_revenue_ttm_eur AS\
+    \ observed_fee_ttm_eur,\n  observed_take_rate_pct,\n  observed_fee_lifetime_eur,\n\
+    \  observed_transactions_ttm,\n  active_payment_points,\n  observed_take_rate_status,\n\
+    \  snapshot_id,\n  policy_version\nFROM __steering\nWHERE snapshot_id = 'opta-20261012-v2-r1'\n\
+    \  AND policy_version = 'opta-policy-v1-draft'\nORDER BY observed_gmv_ttm_eur DESC NULLS LAST\n"
+- name: top_opportunities_ranked_by_gmv
+  question: What are the top cross-sell opportunities and why?
+  use_as_onboarding_question: true
+  sql: |
+    SELECT
+      opportunity_rank,
+      merchant,
+      observed_gmv_ttm_eur,
+      observed_fee_ttm_eur,
+      observed_take_rate_pct,
+      served_countries,
+      gap_specificity,
+      listed_unserved_observed_countries,
+      operator_lead_count,
+      warm_operator_count,
+      opportunity_narrative,
+      currency_status,
+      snapshot_id,
+      policy_version
+    FROM __insights
+    WHERE snapshot_id = 'opta-20261012-v2-r1'
+      AND policy_version = 'opta-policy-v1-draft'
+    ORDER BY opportunity_rank

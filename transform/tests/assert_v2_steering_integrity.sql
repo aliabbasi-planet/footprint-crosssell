@@ -100,6 +100,27 @@ where (observed_rate_status = 'NOT_OBSERVED') <> (observed_annual_rate_per_activ
 
 union all
 
+-- The observed take rate (fee/GMV) is present exactly when GMV is observed, is a
+-- real ratio in [0,100], and GMV (volume) is never below the fee it earns.
+select 'take_rate_status_mismatch', merchant
+from summary
+where (observed_take_rate_status = 'NOT_OBSERVED') <> (observed_take_rate_pct is null)
+
+union all
+
+select 'take_rate_out_of_range', merchant
+from summary
+where observed_take_rate_pct < 0 or observed_take_rate_pct > 100
+
+union all
+
+select 'gmv_below_fee', merchant
+from summary
+where observed_take_rate_status = 'OBSERVED'
+  and observed_gmv_ttm_eur < observed_revenue_ttm_eur
+
+union all
+
 select 'unsupported_whitespace_in_coverage_mart', merchant
 from {{ ref('mart_footprint_coverage') }}
 where (country_whitespace_count is not null and country_coverage_status not like 'SUPPORTED%')

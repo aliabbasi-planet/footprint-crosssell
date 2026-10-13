@@ -85,6 +85,13 @@ def v2_marts(qualified_value=None):
             "active_payment_points": 10 * index, "payment_point_grain": "SOURCE_UID", "served_countries": index,
             "observed_revenue_ttm_eur": None if index == 9 else 1000.0 * index,
             "observed_revenue_status": "NOT_OBSERVED" if index == 9 else "OBSERVED_UNRECONCILED",
+            "observed_gmv_ttm_eur": None if index == 9 else 1_000_000.0 * index,
+            "observed_take_rate_pct": None if index == 9 else 0.1,
+            "observed_take_rate_status": "NOT_OBSERVED" if index == 9 else "OBSERVED",
+            "observed_fee_lifetime_eur": None if index == 9 else 2000.0 * index,
+            "observed_gmv_lifetime_eur": None if index == 9 else 2_000_000.0 * index,
+            "observed_transactions_ttm": None if index == 9 else 100 * index,
+            "observed_annual_gmv_per_active_point_eur": None if index == 9 else 100_000.0,
             "reporting_uids": 0 if index == 9 else index,
             "observed_annual_rate_per_active_point_eur": None if index == 9 else 100.0,
             "observed_annual_rate_per_reporting_uid_eur": None if index == 9 else 1000.0,
@@ -128,6 +135,42 @@ def v2_marts(qualified_value=None):
             ("WALLET_DENOMINATOR", 13, False, "FAIL"),
         )
     ]
+    insights = []
+    for index, merchant in enumerate(MERCHANTS, start=1):
+        observed = index != 9
+        insights.append({
+            "merchant": merchant, "vertical": "Synthetic",
+            "opportunity_rank": (9 - index) if observed else 9,
+            "opportunity_score": 0.0 if not observed else 1_000_000.0 * index,
+            "opportunity_score_basis": "OBSERVED_GMV_TTM_EUR",
+            "gap_specificity": "NO_ADMISSIBLE_COUNTRY_LIST" if not observed else "NAMED_COUNTRY_GAPS",
+            "observed_gmv_ttm_eur": None if not observed else 1_000_000.0 * index,
+            "observed_fee_ttm_eur": None if not observed else 1000.0 * index,
+            "observed_take_rate_pct": None if not observed else 0.1,
+            "observed_take_rate_status": "NOT_OBSERVED" if not observed else "OBSERVED",
+            "observed_fee_lifetime_eur": None if not observed else 2000.0 * index,
+            "observed_gmv_lifetime_eur": None if not observed else 2_000_000.0 * index,
+            "observed_transactions_ttm": None if not observed else 100 * index,
+            "observed_annual_gmv_per_active_point_eur": None if not observed else 100_000.0,
+            "active_payment_points": 10 * index, "served_countries": index,
+            "observed_list_country_count": None if not observed else 4,
+            "observed_list_admissibility": "NONE" if not observed else "QUARANTINED_SECONDARY",
+            "observed_list_as_of_period": None if not observed else "2026-01-01",
+            "served_in_observed_list": None if not observed else 2,
+            "listed_unserved_in_observed_list": None if not observed else 2,
+            "listed_unserved_observed_countries": None if not observed else "Test Country Z",
+            "country_list_status": "PARTIAL_LIST",
+            "brand_total_countries": 3, "brand_countries_admissibility": "QUARANTINED_SECONDARY",
+            "brand_source_url": SOURCE_URL, "brand_as_of_period": "2026-01-01",
+            "operator_lead_count": 1, "warm_operator_count": 1, "operator_open_gap_countries": 1,
+            "templated_narrative": f"Planet processed volume for {merchant} over the last 12 months.",
+            "ai_narrative_raw": None if not observed else f"Synthetic grounded narrative for {merchant}.",
+            "ai_narrative_status": "TEMPLATED_FALLBACK" if not observed else "AI_GENERATED",
+            "opportunity_narrative": f"Synthetic grounded narrative for {merchant}.",
+            "grounding_facts": f"Merchant: {merchant} (Synthetic). Observed figures only.",
+            "currency_status": "UNVERIFIED_ASSUMED_EUR",
+            "snapshot_id": SNAPSHOT, "policy_version": POLICY,
+        })
     run = [{
         "contract_version": "footprint-v2.0", "snapshot_id": SNAPSHOT, "policy_version": POLICY,
         "invocation_id": "test-invocation", "built_at": "2026-10-01 00:00:00",
@@ -136,6 +179,7 @@ def v2_marts(qualified_value=None):
     frames = {
         "MART_RUN_CONTEXT": run, "MART_STEERING_SUMMARY": summary,
         "MART_VALUE_LEDGER": ledger, "MART_EVIDENCE_READINESS": readiness,
+        "MART_OPPORTUNITY_INSIGHTS": insights,
     }
     return {name: pd.DataFrame(rows).rename(columns=str.upper) for name, rows in frames.items()}
 
@@ -260,20 +304,25 @@ class V2DashboardTests(DashboardTestCase):
     def test_renders_all_nine_merchants_without_credentials(self):
         self.run_app()
         self.assertFalse(self.app.error)
-        self.assertEqual(len(self.app.tabs), 4)
+        self.assertEqual(len(self.app.tabs), 5)
         self.assertEqual(self.metric("Merchants in view"), "9")
         self.assertEqual(len(self.frame_with("Payment points (source UIDs, not stores)")), 9)
-        self.assertEqual(len(self.app.get("download_button")), 3)
+        self.assertEqual(len(self.app.get("download_button")), 4)
         self.connection.assert_called_with("snowflake")
         self.assertEqual(self.executed[0], "select * from TEST_DB.TEST_SCHEMA.MART_RUN_CONTEXT")
-        self.assertEqual(len(self.executed), 4)
+        self.assertEqual(len(self.executed), 5)
 
     def test_nothing_qualified_shows_no_supported_total_not_zero(self):
         self.run_app()
         self.assertEqual(self.metric("Qualified annual run-rate"), "No supported total yet")
         self.assertEqual(self.metric("Qualified annual run-rate (filtered)"), "No supported total yet")
         self.assertEqual(self.metric("Qualified first-year"), "Not modelled")
-        self.assertEqual(self.metric("Observed revenue (unreconciled)"), "\u20ac36,000")
+        # The headline leads with observed scale/economics; the Finance total is demoted.
+        self.assertEqual(self.metric("Finance-grade run-rate"), "Pending sign-off")
+        self.assertEqual(self.metric("Processed volume (GMV, TTM)"), "\u20ac36.00M")
+        self.assertEqual(self.metric("Planet fee revenue (TTM)"), "\u20ac36.00K")
+        self.assertEqual(self.metric("Planet fee revenue (lifetime)"), "\u20ac72.00K")
+        self.assertEqual(self.metric("Blended take rate (observed)"), "0.100%")
         self.assertEqual(set(self.frame_with("Qualified annual")["Qualified annual"]), {"No supported total yet"})
         self.assertEqual(set(self.frame_with("annual_value")["annual_value"]), {"Withheld"})
         self.assertNotIn("\u20ac0", self.values("metric"))
@@ -318,10 +367,10 @@ class V2DashboardTests(DashboardTestCase):
     def test_reruns_use_session_cache_and_refresh_reloads(self):
         self.run_app()
         self.select("Merchant", ["Test Merchant 1"])
-        self.assertEqual(len(self.executed), 4)
+        self.assertEqual(len(self.executed), 5)
         self.app.button(key="refresh_data").click()
         self.run_app()
-        self.assertEqual(len(self.executed), 8)
+        self.assertEqual(len(self.executed), 10)
 
     def test_reset_filters_and_clear_chat_are_separate(self):
         self.run_app()
@@ -335,7 +384,7 @@ class V2DashboardTests(DashboardTestCase):
         self.run_app()
         self.assertEqual(self.app.multiselect(key="flt_merchant").value, [])
         self.assertEqual(self.metric("Merchants in view"), "9")
-        self.assertEqual(len(self.executed), 4)
+        self.assertEqual(len(self.executed), 5)
 
     def test_missing_marts_show_generic_error_without_raw_detail(self):
         self.marts = {}
@@ -351,28 +400,41 @@ class V2DashboardTests(DashboardTestCase):
         self.assertIn("FOOTPRINT_SCHEMA must be an unquoted", self.app.error[0].value)
         self.assertEqual(self.executed, [])
 
-    def test_realised_per_point_rate_and_observed_list_coverage_render(self):
+    def test_scale_economics_and_observed_list_coverage_render(self):
         self.run_app()
-        # Portfolio realised unit economics: total revenue / total points (actual, not a forecast).
-        self.assertEqual(self.metric("Revenue / active payment point (annualised)"), "\u20ac80")
-        self.assertEqual(self.metric("Revenue / reporting UID (annualised)"), "\u20ac1,000")
+        # Headline leads with observed scale; active points is a real count, not a forecast.
         self.assertEqual(self.metric("Active payment points in view"), "450")
+        self.assertEqual(self.metric("Transactions (TTM)"), "3,600")
         table = self.frame_with("Observed-list coverage")
         coverage = set(table["Observed-list coverage"])
         # A labelled subset ratio with its basis - never a bare percentage read as brand coverage.
         self.assertIn("50.0% of 4 listed (quarantined secondary)", coverage)
         self.assertIn("No source country list", coverage)
-        # Unobserved merchant shows a status, not a zero rate.
+        # GMV and take rate appear per merchant; the unobserved merchant shows a status, not a zero.
+        gmv = set(table["Processed volume (GMV, TTM)"])
+        self.assertIn("\u20ac8.00M", gmv)
+        self.assertIn("Not observed", gmv)
+        self.assertIn("0.100%", set(table["Take rate (observed)"]))
         self.assertIn("Not observed", set(table["Revenue / active point"]))
-        self.assertNotIn("\u20ac0", set(table["Revenue / active point"]))
+        self.assertNotIn("\u20ac0", set(table["Processed volume (GMV, TTM)"]))
 
-    def test_expansion_planner_bands_added_payment_points(self):
+    def test_expansion_planner_sizes_gmv_then_fee(self):
         self.run_app()
-        # Default planner merchant Test Merchant 1: EUR100/active point, EUR1,000/reporting UID;
-        # default 100 added points at 100% capture -> EUR10,000 to EUR100,000 band.
-        self.assertEqual(self.metric("Per active point (annualised)"), "\u20ac100")
-        self.assertEqual(self.metric("Per reporting UID (annualised)"), "\u20ac1,000")
-        self.assertEqual(self.metric("Indicative added revenue (band)"), "\u20ac10,000 \u2013 \u20ac100,000")
+        # Default planner merchant Test Merchant 1: EUR100,000 GMV/active point, 0.1% take rate.
+        # 100 added points at 100% capture -> EUR10,000,000 added GMV -> EUR10,000 added fee.
+        self.assertEqual(self.metric("GMV / active point (annualised)"), "\u20ac100.00K")
+        self.assertEqual(self.metric("Take rate (observed)"), "0.100%")
+        self.assertEqual(self.metric("Added processed volume (GMV)"), "\u20ac10.00M")
+        self.assertEqual(self.metric("Added Planet fee revenue"), "\u20ac10.00K")
+
+    def test_insights_tab_ranks_merchants_with_grounded_narrative(self):
+        self.run_app()
+        # The grounded narrative and its evidence block both render.
+        self.assertTrue(any("Synthetic grounded narrative for Test Merchant 8." in text
+                            for text in self.values("markdown") + self.values("text")))
+        self.assertTrue(any("Observed figures only" in text for text in self.values("text")))
+        # The insights mart is downloadable alongside the other three.
+        self.assertEqual(len(self.app.get("download_button")), 4)
 
 
 class LegacyFallbackTests(DashboardTestCase):
@@ -385,7 +447,7 @@ class LegacyFallbackTests(DashboardTestCase):
         self.assertTrue(any("Legacy marts" in text for text in self.values("warning")))
         self.assertTrue(any("v2 marts not available" in text for text in self.values("caption")))
         self.assertEqual(self.metric("Qualified annual run-rate"), "No supported total yet")
-        self.assertEqual(self.metric("Observed revenue (unreconciled)"), "Not observed")
+        self.assertEqual(self.metric("Processed volume (GMV, TTM)"), "Not observed")
         summary = self.frame_with("Country coverage (gated, complete list)")
         self.assertEqual(set(summary["Country coverage (gated, complete list)"]),
                          {"LEGACY_COUNT_RATIO_HIDDEN_NOT_SET_COVERAGE"})
@@ -423,10 +485,14 @@ class ChatTests(DashboardTestCase):
         self.enterContext(patch.object(agent_client.CortexAgentClient, "ask", fake_ask))
         return calls
 
-    def test_missing_agent_config_disables_chat_but_not_dashboard(self):
+    def test_default_agent_enables_chat_without_explicit_env(self):
+        # No FOOTPRINT_AGENT_* env is set in setUp; chat now defaults to the agent
+        # deployed alongside the marts (DB.SCHEMA.AGENT_FOOTPRINT_ANALYST).
         self.run_app()
-        self.assertTrue(any("no Cortex Agent is configured" in text for text in self.values("info")))
-        self.assertTrue(self.app.chat_input[0].disabled)
+        self.assertFalse(self.app.chat_input[0].disabled)
+        self.assertFalse(any("no Cortex Agent is configured" in text for text in self.values("info")))
+        self.assertTrue(any("TEST_DB.TEST_SCHEMA.AGENT_FOOTPRINT_ANALYST" in text
+                            for text in self.values("caption")))
         self.assertEqual(self.metric("Merchants in view"), "9")
 
     def test_forbidden_or_malformed_agent_config_disables_chat(self):
@@ -445,21 +511,21 @@ class ChatTests(DashboardTestCase):
         self.assertEqual(self.metric("Merchants in view"), "9")
         self.connection.assert_not_called()
 
-    def test_validated_answer_shows_ledger_rows_and_withholds_narrative_figures(self):
+    def test_validated_answer_shows_rows_and_narrative(self):
         os.environ["FOOTPRINT_AGENT_FQN"] = "TEST_DB.TEST_SCHEMA.TEST_AGENT"
         calls = self.ask_with([synthetic_card([LEDGER_ROW])])
         self.run_app()
         self.select("Merchant", ["Test Merchant 1"])
         self.select("Country", ["Test Country West"])
-        self.app.chat_input[0].set_value("What is withheld for Test Merchant 1?")
+        self.app.chat_input[0].set_value("What is the value for Test Merchant 1?")
         self.run_app()
         question, context, history = calls[0]
         self.assertEqual((context.snapshot_id, context.policy_version, context.scenario_id),
                          (SNAPSHOT, POLICY, "qualified_v1"))
         self.assertEqual(history, [])
+        # The agent narrative is now shown (figures visible), labelled agent-generated.
+        self.assertTrue(any("1,234" in text for text in self.values("markdown")))
         texts = self.values("text")
-        self.assertTrue(any("[figure withheld]" in text for text in texts))
-        self.assertFalse(any("1,234" in text for text in texts))
         self.assertTrue(any(text.startswith("INDEPENDENTLY_VALIDATED") for text in texts))
         self.assertTrue(any("query ID 01-synthetic-query" in text for text in texts))
         self.assertEqual(self.frame_with("ANNUAL_RUN_RATE_VALUE_EUR")["MERCHANT"].tolist(), ["Test Merchant 1"])
@@ -474,21 +540,22 @@ class ChatTests(DashboardTestCase):
         self.assertEqual(self.app.session_state["chat_turns"], [])
         self.assertTrue(any("conversation was cleared" in text for text in self.values("info")))
 
-    def test_tampered_or_out_of_scope_rows_are_withheld(self):
+    def test_scope_matched_rows_shown_and_mismatch_withheld(self):
         os.environ["FOOTPRINT_AGENT_FQN"] = "TEST_DB.TEST_SCHEMA.TEST_AGENT"
         self.ask_with([
             synthetic_card([TAMPERED_ROW]),
             synthetic_card([LEDGER_ROW], agent_client.SCOPE_MISMATCH, ["merchant outside the pinned filter"]),
         ])
         self.run_app()
-        self.app.chat_input[0].set_value("Synthetic question with unsupported figures")
+        self.app.chat_input[0].set_value("Synthetic question")
         self.run_app()
         texts = self.values("text")
-        self.assertEqual(sum(text.startswith("Rows withheld") for text in texts), 2)
-        self.assertTrue(any("did not confirm" in text for text in texts))
-        self.assertFalse(any("1,234" in text for text in texts))
-        self.assertFalse(any("ANNUAL_RUN_RATE_VALUE_EUR" in table.value.columns for table in self.app.dataframe))
-        self.assertTrue(any("UNVERIFIED_EVIDENCE" in text for text in self.values("warning")))
+        # Scope-matched read-only card is now shown (agent-computed); scope-mismatch is withheld.
+        self.assertTrue(any(text.startswith("AGENT_COMPUTED") for text in texts))
+        self.assertEqual(sum(text.startswith("Rows withheld") for text in texts), 1)
+        self.assertTrue(any("scope does not match" in text for text in texts))
+        self.assertTrue(any("ANNUAL_RUN_RATE_VALUE_EUR" in table.value.columns for table in self.app.dataframe))
+        self.assertTrue(any("UNVERIFIED_EVIDENCE" in text for text in self.values("info")))
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ V2_TABLES = {
     "summary": "MART_STEERING_SUMMARY",
     "ledger": "MART_VALUE_LEDGER",
     "readiness": "MART_EVIDENCE_READINESS",
+    "insights": "MART_OPPORTUNITY_INSIGHTS",
 }
 LEGACY_TABLES = {
     "coverage": "MART_FOOTPRINT_COVERAGE",
@@ -53,6 +54,7 @@ class Bundle:
     readiness: pd.DataFrame
     operators: pd.DataFrame
     notices: list[str] = field(default_factory=list)
+    insights: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
 def target(db: str, schema: str) -> str:
@@ -95,7 +97,10 @@ def _load_v2(run_query: Query, location: str, run_frame: pd.DataFrame) -> Bundle
         if key == "summary" and (len(frame) != 9 or frame["merchant"].isna().any() or frame["merchant"].duplicated().any()):
             raise RuntimeError("footprint-v2.0 requires exactly nine unique nonempty steering merchants.")
         frames[key] = pinned.reset_index(drop=True)
-    return Bundle("v2", run, frames["summary"], frames["ledger"], frames["readiness"], pd.DataFrame(), notices)
+    return Bundle(
+        "v2", run, frames["summary"], frames["ledger"], frames["readiness"], pd.DataFrame(), notices,
+        insights=frames["insights"],
+    )
 
 
 def _legacy_ledger(whitespace: pd.DataFrame) -> pd.DataFrame:

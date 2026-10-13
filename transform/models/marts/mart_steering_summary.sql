@@ -52,10 +52,28 @@ observed as (
     select
         merchant,
         sum(revenue_amount_eur)                                         as observed_revenue_ttm_eur,
+        sum(transaction_value)                                          as observed_gmv_ttm_eur,
+        sum(transaction_count)                                          as observed_transactions_ttm,
         sum(iff(not is_country_attributable, revenue_amount_eur, 0))    as non_country_revenue_eur,
         count(distinct datemonth)                                       as months_observed,
         max(datemonth)                                                  as revenue_data_through
     from fact
+    where attribution_status = 'UNIQUE_MERCHANT'
+    group by 1
+),
+
+-- Lifetime (unwindowed) book: the full history Planet has processed for each
+-- merchant, so the headline is not truncated to the common 12-month window.
+-- Same UID grain / assumed-EUR caveat; GMV = processed volume, fee = Planet revenue.
+lifetime as (
+    select
+        merchant,
+        sum(revenue_amount_eur)                                         as observed_fee_lifetime_eur,
+        sum(transaction_value)                                          as observed_gmv_lifetime_eur,
+        sum(transaction_count)                                          as observed_transactions_lifetime,
+        min(datemonth)                                                  as revenue_first_month,
+        max(datemonth)                                                  as revenue_last_month
+    from {{ ref('int_revenue_uid_product_month') }}
     where attribution_status = 'UNIQUE_MERCHANT'
     group by 1
 ),
@@ -162,6 +180,25 @@ select
     w.window_end                                                        as observed_revenue_window_end,
     ob.months_observed                                                  as observed_revenue_months,
     ob.revenue_data_through,
+    -- Processed volume (GMV) and Planet fee revenue, the real economics behind the
+    -- per-point rate. GMV is the merchant's throughput; fee is Planet's slice; the
+    -- take rate (fee/GMV) is an OBSERVED ratio, not assumed. Window = TTM; lifetime
+    -- is the full unwindowed book. All EUR figures stay unreconciled/assumed-EUR.
+    ob.observed_gmv_ttm_eur,
+    ob.observed_transactions_ttm,
+    lt.observed_fee_lifetime_eur,
+    lt.observed_gmv_lifetime_eur,
+    lt.observed_transactions_lifetime,
+    lt.revenue_first_month,
+    lt.revenue_last_month,
+    100.0 * ob.observed_revenue_ttm_eur / nullif(ob.observed_gmv_ttm_eur, 0)
+                                                                        as observed_take_rate_pct,
+    case
+        when ob.observed_gmv_ttm_eur is null or ob.observed_gmv_ttm_eur = 0 then 'NOT_OBSERVED'
+        else 'OBSERVED'
+    end                                                                 as observed_take_rate_status,
+    (ob.observed_gmv_ttm_eur * 12.0 / nullif({{ var('lookback_months', 12) }}, 0)) / nullif(fp.active_payment_points, 0)
+                                                                        as observed_annual_gmv_per_active_point_eur,
     ob.non_country_revenue_eur,
     sh.shared_uid_revenue_residual_eur,
     'UNVERIFIED_ASSUMED_EUR'                                            as currency_status,
@@ -240,6 +277,7 @@ from merchants m
 cross join window_bounds w
 left join footprint fp on fp.merchant = m.merchant
 left join observed ob  on ob.merchant = m.merchant
+left join lifetime lt  on lt.merchant = m.merchant
 left join uid_stats us on us.merchant = m.merchant
 left join shared sh    on sh.merchant = m.merchant
 left join coverage cv  on cv.merchant = m.merchant
