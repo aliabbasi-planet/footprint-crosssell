@@ -13,7 +13,7 @@
 -- OPERATOR_MAP — operating entities served per brand x country.
 CREATE OR REPLACE TABLE DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.OPERATOR_MAP AS
 WITH base AS (
-  SELECT DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.RESOLVE_BRAND25(brand,customer_name,sf_account_name) AS brand,
+  SELECT DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.FP_RESOLVE_BRAND25(brand,customer_name,sf_account_name) AS brand,
          UPPER(TRIM(country)) AS country,
          TRIM(sf_account_name) AS operator,
          address, uid

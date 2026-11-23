@@ -14,8 +14,10 @@ PRES_DB = "DEV_PRESENTATION_AAB"     # gold: marts, scores, NBA, dashboard sourc
 SCHEMA = "FOOTPRINT_INTELLIGENCE"
 CORE = f"{CORE_DB}.{SCHEMA}"
 PRES = f"{PRES_DB}.{SCHEMA}"
-# Read-only reference (reused RESOLVE_BRAND25 + enterprise population). Never written.
-OPT15 = "DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15"
+# option15 is NOT a runtime dependency. Its adjudicated footprint is copied ONCE into
+# our own schema (sql/footprint_intel/10_benchmark_snapshot.sql) purely for the
+# dashboard head-to-head; the apps read BENCHMARK_OPT15, never the opt15 schema.
+BENCHMARK = "DEV_PRESENTATION_AAB.FOOTPRINT_INTELLIGENCE.BENCHMARK_OPT15"
 
 # --- Study scope: the 25 selected enterprise brands (brand -> vertical) ------
 BRANDS: dict[str, str] = {
@@ -69,6 +71,7 @@ PRIORITY_BASIS = "PROVISIONAL_REVENUE_PROXY_PENDING_GAP"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SQL_DIR = REPO_ROOT / "sql" / "footprint_intel"
 SQL_FILES = [
+    "00_resolve_udf.sql",         # own brand-resolution UDF (FP_RESOLVE_BRAND25)
     "01_schema_and_seeds.sql",
     "02_internal_footprint.sql",
     "03_operator_resolution.sql",
@@ -78,4 +81,5 @@ SQL_FILES = [
     "07_planner.sql",             # SP_FI_PLAN (Cortex Planner)
     "08_verify_extract.sql",      # SP_FI_EXTRACT (Cortex Verifier)
     "09_reconcile_marts.sql",     # external reconcile + gap marts
+    "10_benchmark_snapshot.sql",  # one-time opt15 comparison snapshot (apps read our copy)
 ]

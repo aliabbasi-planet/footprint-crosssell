@@ -8,9 +8,41 @@
 -- All writes land ONLY in the two FOOTPRINT_INTELLIGENCE schemas.
 -- ============================================================================
 
+-- DIM_ENTERPRISE — AE owner + enterprise flag + internal book-revenue reference per
+-- brand. Our OWN seed (sourced once from the enterprise book / CRM; no runtime
+-- dependency on any other schema). Update here as commercial ownership changes.
+CREATE OR REPLACE TABLE DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.DIM_ENTERPRISE
+  (brand, enterprise_flag, ae_owner, internal_ccc_revenue) AS
+SELECT column1, column2, column3, column4 FROM VALUES
+  ('AMERICAN VINTAGE','N','Martin Cockell',0),
+  ('APM MONACO','Y','Pamela Palaco',748),
+  ('BURGER KING','N','Gustav Fridén',0),
+  ('CLERMONT HOTELS','UNKNOWN',NULL,NULL),
+  ('DOLCE & GABBANA','N','Paolo Greppi',0),
+  ('EUROPCAR','Y','Thomas Lindberg',844574),
+  ('FNAC','N','Carmen Martinez de Miguel',0),
+  ('GLH HOTELS','Y','Matthew Camille',1094),
+  ('IHG HOTELS','Y','Francesca Guido',361029),
+  ('ISABEL MARANT','Y','Blandine Pyskir',552),
+  ('KRISPY KREME','N',NULL,1906),
+  ('LUXOTTICA','Y','Martin Cockell',767),
+  ('MANDARIN ORIENTAL','UNKNOWN',NULL,NULL),
+  ('MARRIOTT','Y','Reza Ali Khan',718366),
+  ('NH HOTEL GROUP','Y','Francisco Martinez',40752),
+  ('PRINTEMPS','N','Blandine Pyskir',0),
+  ('RADISSON','Y','Francesca Guido',837642),
+  ('ROSEWOOD HOTELS','N','Francisco Martinez',0),
+  ('SCANDIC HOTELS','Y','Gustav Fridén',5314),
+  ('SELFRIDGES & CO','N','Matthew Camille',0),
+  ('SOHO HOUSE','Y','Matthew Camille',364126),
+  ('SSP','Y','Stephen Isaac',126697),
+  ('STARBUCKS','Y','Stephen Isaac',249740),
+  ('SUBDUED','Y','Francesca Bertolino',3850),
+  ('WHITBREAD','Y','Martin Cockell',167418);
+
 -- DIM_BRAND — the 25 selected enterprise brands + vertical + AE owner.
 -- vertical is hardcoded (deterministic, matches the option1.5 grouping); AE owner
--- + enterprise flag are LEFT-joined from the enterprise book (ENTERPRISE_POPULATION).
+-- + enterprise flag are LEFT-joined from our own DIM_ENTERPRISE seed.
 CREATE OR REPLACE TABLE DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.DIM_BRAND AS
 WITH seed(brand, vertical) AS (
   SELECT column1, column2 FROM VALUES
@@ -32,7 +64,7 @@ SELECT s.brand,
        ep.ae_owner,
        ep.internal_ccc_revenue                       AS book_ccc_revenue_ref
 FROM seed s
-LEFT JOIN DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.ENTERPRISE_POPULATION ep
+LEFT JOIN DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.DIM_ENTERPRISE ep
        ON UPPER(TRIM(ep.brand)) = s.brand;
 
 -- DIM_COUNTRY — the 21 in-scope Western-European markets (option1.5 EU21).

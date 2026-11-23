@@ -31,7 +31,7 @@ st.set_page_config(
 # ── fully-qualified sources ────────────────────────────────────────────────────
 CORE = "DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE"
 PRES = "DEV_PRESENTATION_AAB.FOOTPRINT_INTELLIGENCE"
-OPT15 = "DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.FOOTPRINT_ADJUDICATED"
+OPT15 = "DEV_PRESENTATION_AAB.FOOTPRINT_INTELLIGENCE.BENCHMARK_OPT15"
 
 # ── palette ──────────────────────────────────────────────────────────────────
 ACCENT = "#4299E1"

@@ -4,7 +4,7 @@
 -- cities, TTM Planet revenue + processed volume, and rev/store, per brand x country.
 -- Source: PROD DIM_CCL_CUSTOMER (served) + CURATED_CCL_REVENUE (revenue), the
 -- unified internal master across all 12 source systems. Operator/banner-resolved
--- via RESOLVE_BRAND25 (reused from OPT15). TTM = datemonth >= 2024-04-01.
+-- via FP_RESOLVE_BRAND25 (our own resolution UDF). TTM = datemonth >= 2024-04-01.
 -- LEFT-joined onto the 525-cell grid so every cell has a row (served=0 where absent).
 -- 100% measured / internal — no external data, no API.
 -- ============================================================================
@@ -15,7 +15,7 @@ WITH served AS (
          COUNT(DISTINCT uid)     AS served_terminals,
          COUNT(DISTINCT city)    AS served_cities
   FROM (
-    SELECT DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.RESOLVE_BRAND25(brand,customer_name,sf_account_name) AS brand,
+    SELECT DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.FP_RESOLVE_BRAND25(brand,customer_name,sf_account_name) AS brand,
            UPPER(TRIM(country)) AS country, address, uid, city
     FROM PROD_PRESENTATION.DATAMART.DIM_CCL_CUSTOMER
     WHERE UPPER(TRIM(country)) IN (SELECT country FROM DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.DIM_COUNTRY)
@@ -29,7 +29,7 @@ rev AS (
          SUM(value_transactions) AS volume_ttm_eur,
          SUM(count_transactions) AS txns_ttm
   FROM (
-    SELECT DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.RESOLVE_BRAND25(brand,cust_name,cust_name) AS brand,
+    SELECT DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.FP_RESOLVE_BRAND25(brand,cust_name,cust_name) AS brand,
            UPPER(TRIM(country)) AS country, total_revenue, value_transactions, count_transactions
     FROM PROD_PRESENTATION.CURATED.CURATED_CCL_REVENUE
     WHERE datemonth >= '2024-04-01'
