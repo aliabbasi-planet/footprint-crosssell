@@ -1,0 +1,32 @@
+version: 2
+
+models:
+  - name: mart_net_new_prospects_opt15
+    description: >
+      Option 1.5 net-new / mid-market prospects (SerpAPI via AI_WORKSPACE.LEAD_GEN),
+      reconciled against Planet's real client base. ICP-scored "market gaps for the
+      unknown ones" with next-best-action, route and evidence-based confidence.
+      CANDIDATE / NON-SIZING (revenue + store figures are AI/third-party HINTS). Tests
+      auto-disable under Option A (model is tier-B gated).
+    columns:
+      - name: prospect_id
+        data_tests: [not_null, unique]
+      - name: place_id
+        data_tests: [not_null]
+      - name: net_new_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['ALREADY_A_PLANET_CLIENT', 'SERPAPI_FLAGGED_CLIENT', 'CONFIRMED_NET_NEW']
+      - name: route
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['EXISTING_ACCOUNT_OWNER', 'NEW_LOGO_COLD']
+      - name: icp_band
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['HIGH', 'MEDIUM', 'LOW', 'UNSCORED']
+      - name: qualifies_for_sizing
+        data_tests: [not_null]

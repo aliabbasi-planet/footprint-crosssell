@@ -1,0 +1,649 @@
+{
+  "name": "fp_lead_enrichment",
+  "nodes": [
+    {
+      "id": "n_trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n_runid",
+      "name": "Set run_id",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        420,
+        300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a_runid",
+              "name": "run_id",
+              "type": "string",
+              "value": "={{ 'enr-' + $now.format('yyyyLLdd-HHmmss') }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n_fetchfx",
+      "name": "Fetch FX",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        600,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.frankfurter.app/latest",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "from",
+              "value": "USD"
+            },
+            {
+              "name": "to",
+              "value": "EUR"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "n_fxsql",
+      "name": "Build FX merge",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// MERGE the fetched USD->EUR reference rate into FX_RATES (dated, with provenance).\nconst target = 'DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.FX_RATES';\nconst fx = $('Fetch FX').first().json || {};\nconst base = fx.base || 'USD';\nconst date = fx.date || null;\nconst rate = (fx.rates && fx.rates.EUR) || null;\nconst src  = 'https://api.frankfurter.app/latest?from=' + base + '&to=EUR';\nif(!rate || !date){ return [{ json: { sql: 'SELECT 1 /* no fx rate */', rate: null, date: null, src } }]; }\nconst sql = `MERGE INTO ${target} AS t USING (SELECT '${base}' AS base_ccy, 'EUR' AS quote_ccy, `\n  + `${rate} AS rate, '${date}'::date AS rate_date, '${src}' AS source_url) AS s `\n  + `ON t.base_ccy=s.base_ccy AND t.quote_ccy=s.quote_ccy AND t.rate_date=s.rate_date `\n  + `WHEN NOT MATCHED THEN INSERT (base_ccy, quote_ccy, rate, rate_date, source_url) `\n  + `VALUES (s.base_ccy, s.quote_ccy, s.rate, s.rate_date, s.source_url);`;\nreturn [{ json: { sql, rate, date, src } }];\n"
+      }
+    },
+    {
+      "id": "n_fxmerge",
+      "name": "MERGE fx",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      }
+    },
+    {
+      "id": "n_getbrands",
+      "name": "Get Brands",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        1140,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH dom_ai AS (\n  SELECT brand_key, value_text AS domain, source_url AS domain_source_url\n  FROM DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LANDING_AI_MODE_FACT\n  WHERE fact_type = 'DOMAIN' AND value_text IS NOT NULL\n  QUALIFY ROW_NUMBER() OVER (PARTITION BY brand_key ORDER BY retrieval_timestamp DESC) = 1\n),\ndom_places AS (\n  SELECT TRIM(REGEXP_REPLACE(UPPER(requested_merchant), '[^A-Z0-9]+', ' ')) AS brand_key,\n         ANY_VALUE(website) AS website, ANY_VALUE(source_url) AS website_src\n  FROM DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LANDING_EXT_PLACES\n  WHERE website IS NOT NULL\n  GROUP BY 1\n)\nSELECT p.brand, p.brand_key,\n       COALESCE(da.domain, dp.website)                       AS raw_domain,\n       CASE WHEN da.domain IS NOT NULL THEN 'AI_MODE_DOMAIN_FACT'\n            WHEN dp.website IS NOT NULL THEN 'PLACES_WEBSITE' END AS domain_source,\n       COALESCE(da.domain_source_url, dp.website_src)        AS domain_source_url\nFROM DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.ENTERPRISE_POPULATION p\nLEFT JOIN dom_ai da     ON da.brand_key = p.brand_key\nLEFT JOIN dom_places dp ON dp.brand_key = p.brand_key\nWHERE COALESCE(da.domain, dp.website) IS NOT NULL\nORDER BY (p.enterprise_flag = 'Y') DESC, p.brand"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      }
+    },
+    {
+      "id": "n_startrun",
+      "name": "Start run",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        140
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LEAD_ENRICHMENT_RUNS (enrichment_run_id, model, grounding_enabled, apollo_enabled, brands_requested, status)\nVALUES ('{{ $('Set run_id').first().json.run_id }}', 'apollo', FALSE, TRUE, {{ $('Get Brands').all().length }}, 'RUNNING')"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "n_loop",
+      "name": "Loop Over Brands",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1320,
+        300
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "n_orgreq",
+      "name": "Build org request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Clean the resolved company domain (strip scheme/www/path) for Apollo org enrich.\nconst j = $json;\nfunction cleanDomain(d){\n  if(!d) return null;\n  let h = String(d).trim().toLowerCase()\n    .replace(/^https?:\\/\\//,'').replace(/^www\\./,'').replace(/^@/,'').split('/')[0].split('?')[0];\n  return h || null;\n}\nreturn { json: {\n  run_id: $('Set run_id').first().json.run_id,\n  brand: j.BRAND ?? j.brand ?? null,\n  brand_key: j.BRAND_KEY ?? j.brand_key ?? null,\n  clean_domain: cleanDomain(j.RAW_DOMAIN ?? j.raw_domain),\n  domain_source: j.DOMAIN_SOURCE ?? j.domain_source ?? null,\n  domain_source_url: j.DOMAIN_SOURCE_URL ?? j.domain_source_url ?? null,\n}};\n"
+      }
+    },
+    {
+      "id": "n_org",
+      "name": "Apollo org enrich",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1720,
+        420
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/organizations/enrich",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "domain",
+              "value": "={{ $json.clean_domain }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_ME",
+          "name": "Apollo API key (x-api-key header)"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "n_peoplebody",
+      "name": "Build people body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1900,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// api_search body: decision-makers at the brand's domain. 0 credits; no emails here.\nconst ctx = $('Build org request').first().json;\nconst domain = ctx.clean_domain;\nconst body = {\n  q_organization_domains_list: domain ? [domain] : [],\n  person_titles: [\"CFO\",\"Chief Financial Officer\",\"VP Finance\",\"Finance Director\",\"Head of Finance\",\n    \"Head of Payments\",\"VP Payments\",\"Director of Payments\",\"Head of Treasury\",\"Treasury\",\n    \"Head of Retail Operations\",\"Head of Store Operations\",\"Head of Retail\",\"Head of Ecommerce\",\n    \"Chief Commercial Officer\",\"Chief Digital Officer\",\"CEO\"],\n  person_seniorities: [\"owner\",\"founder\",\"c_suite\",\"vp\",\"head\",\"director\"],\n  include_similar_titles: true,\n  per_page: 25,\n  page: 1\n};\nreturn { json: { people_body: body } };\n"
+      }
+    },
+    {
+      "id": "n_people",
+      "name": "Apollo people search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2080,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/mixed_people/api_search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.people_body }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_ME",
+          "name": "Apollo API key (x-api-key header)"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "n_pick",
+      "name": "Pick contact",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2260,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Rank api_search people; prefer a reachable, senior contact. Emit the match body.\nconst resp = $input.first().json || {};\nconst people = resp.people || [];\nconst ORDER = { owner:6, founder:6, c_suite:5, partner:4, vp:4, head:3, director:2, manager:1 };\nfunction rank(p){\n  const s = String(p.seniority||'').toLowerCase();\n  const reachable = (p.email_status && p.email_status !== 'unavailable') ? 10 : 0;\n  return reachable + (ORDER[s] || 0);\n}\npeople.sort((a,b)=>rank(b)-rank(a));\nconst top = people[0] || null;\nconst name = top ? (top.name || [top.first_name, top.last_name].filter(Boolean).join(' ') || null) : null;\nreturn [{ json: {\n  person_id: top ? (top.id || null) : null,\n  person_name: name,\n  person_title: top ? (top.title || null) : null,\n  person_linkedin: top ? (top.linkedin_url || null) : null,\n  people_found: people.length,\n  match_body: { id: top ? (top.id || null) : null }\n}}];\n"
+      }
+    },
+    {
+      "id": "n_match",
+      "name": "Apollo people match",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2440,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/people/match",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "reveal_personal_emails",
+              "value": "false"
+            },
+            {
+              "name": "reveal_phone_number",
+              "value": "false"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.match_body }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_ME",
+          "name": "Apollo API key (x-api-key header)"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "n_record",
+      "name": "Build record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2620,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Assemble LEAD_ENRICHMENT + LANDING_APOLLO_RAW rows with per-field provenance.\nconst today = new Date().toISOString().slice(0,10);\nconst ctx = $('Build org request').first().json;\nconst orgResp = $('Apollo org enrich').first().json || {};\nconst org = orgResp.organization || {};\nconst peopleResp = $('Apollo people search').first().json || {};\nconst pick = $('Pick contact').first().json || {};\nconst matchResp = $('Apollo people match').first().json || {};\nconst person = matchResp.person || {};\nconst fxNode = $('Build FX merge').first().json || {};\nconst fxRate = fxNode.rate || null, fxSrc = fxNode.src || null, fxDate = fxNode.date || null;\n\nconst domain = ctx.clean_domain;\nconst orgProfile = org.linkedin_url\n  || (domain ? ('https://api.apollo.io/api/v1/organizations/enrich?domain=' + domain) : null);\n\nfunction fld(value, src, method, conf, extra){\n  if(value===null || value===undefined || value==='' || (Array.isArray(value) && !value.length)){\n    return { value:null, source_url:null, as_of:today, confidence:null, method:'WITHHELD', grounded:false };\n  }\n  return Object.assign({ value, source_url:src||null, as_of:today,\n    confidence: (conf==null?0.7:conf), method: method||'APOLLO', grounded: !!src }, extra||{});\n}\nfunction empBand(n){ if(!n) return null;\n  if(n<50) return '1-49'; if(n<250) return '50-249'; if(n<1000) return '250-999';\n  if(n<5000) return '1000-4999'; if(n<10000) return '5000-9999'; return '10000+'; }\n\nconst revUsd = (typeof org.annual_revenue === 'number') ? org.annual_revenue : null;\nconst revEur = (revUsd != null && fxRate) ? Math.round(revUsd * fxRate) : null;\nconst emailOk = person.email && !/not_unlocked|email_not_unlocked|^email_/.test(String(person.email));\nconst techNames = Array.isArray(org.technology_names) ? org.technology_names.filter(Boolean)\n  : (Array.isArray(org.current_technologies) ? org.current_technologies.map(t=>t&&t.name).filter(Boolean) : []);\n\nconst fields = {\n  legal_name:      fld(org.name, orgProfile, 'APOLLO'),\n  hq_country:      fld(org.country, orgProfile, 'APOLLO'),\n  hq_city:         fld(org.city, orgProfile, 'APOLLO'),\n  hq_address:      fld(org.street_address || org.raw_address, orgProfile, 'APOLLO'),\n  website:         fld(org.website_url || (org.primary_domain ? ('https://'+org.primary_domain) : null), orgProfile, 'APOLLO'),\n  parent_company:  fld(org.owned_by_organization && org.owned_by_organization.name, orgProfile, 'APOLLO'),\n  ownership_type:  fld(null),\n  operating_model: fld(null),   // Apollo has none; the AI-Mode OPERATING_MODEL fact feeds this in dbt\n  primary_vertical:fld(org.industry, orgProfile, 'APOLLO'),\n  founded_year:    fld(org.founded_year, orgProfile, 'APOLLO'),\n  technologies:    fld(techNames.length ? techNames.join(', ') : null, orgProfile, 'APOLLO', 0.7, { note:'payment/commerce tech in use; competitor-displacement signal' }),\n  employee_band:   fld(empBand(org.estimated_num_employees), orgProfile, 'APOLLO'),\n  revenue_band:    fld(org.annual_revenue_printed, orgProfile, 'APOLLO'),\n  store_count_hint:fld(org.retail_location_count != null ? String(org.retail_location_count) : null, orgProfile, 'APOLLO'),\n  revenue_usd:     fld(revUsd != null ? String(revUsd) : null, orgProfile, 'APOLLO', 0.7, { currency:'USD', unit:'annual_revenue' }),\n  revenue_eur:     (revEur != null)\n                     ? { value:String(revEur), source_url:fxSrc, as_of:fxDate, confidence:0.6,\n                         method:'FX_CONVERTED_FROM_USD', grounded:!!fxSrc, currency:'EUR',\n                         basis:'Apollo annual_revenue (USD) x ECB reference rate on ' + fxDate }\n                     : fld(null),\n  contact_name:  fld(person.name || pick.person_name, person.linkedin_url || pick.person_linkedin, 'APOLLO_VERIFIED', 0.8, { lawful_basis:'LEGITIMATE_INTEREST_B2B' }),\n  contact_title: fld(person.title || pick.person_title, person.linkedin_url || pick.person_linkedin, 'APOLLO_VERIFIED', 0.8, { lawful_basis:'LEGITIMATE_INTEREST_B2B' }),\n  contact_email: emailOk\n                   ? { value:person.email, source_url:(person.linkedin_url || pick.person_linkedin || orgProfile),\n                       as_of:today, confidence:(person.email_status==='verified'?0.9:0.6), method:'APOLLO_VERIFIED',\n                       grounded:true, lawful_basis:'LEGITIMATE_INTEREST_B2B', email_status:(person.email_status||null) }\n                   : fld(null),\n};\n\nlet grounded = 0, total = 0;\nfor(const k in fields){ total++; if(fields[k].value !== null && fields[k].source_url) grounded++; }\nconst hasPii = ['contact_name','contact_title','contact_email']\n  .some(k => fields[k].value !== null && fields[k].source_url);\nconst lawful = hasPii ? 'LEGITIMATE_INTEREST_B2B' : null;\n\nconst flags = [];\nif(!domain) flags.push('NO_DOMAIN');\nif(!org || !org.name) flags.push('ORG_NOT_FOUND');\nif(!(peopleResp.people || []).length) flags.push('NO_PEOPLE');\nif(!fields.contact_email.value) flags.push('NO_EMAIL');\n\nconst lead = {\n  enrichment_run_id: ctx.run_id, brand: ctx.brand, brand_key: ctx.brand_key,\n  legal_name: fields.legal_name.value, hq_country: fields.hq_country.value, hq_city: fields.hq_city.value,\n  website: fields.website.value, primary_vertical: fields.primary_vertical.value,\n  operating_model: fields.operating_model.value, revenue_band: fields.revenue_band.value,\n  store_count_hint: fields.store_count_hint.value, fields_json: JSON.stringify(fields),\n  fields_grounded: grounded, fields_withheld: total - grounded,\n  has_contact_pii: hasPii, pii_lawful_basis: lawful,\n  source_id: 'opt_b_apollo',\n  source_name: 'Apollo.io (organizations/enrich + mixed_people/api_search + people/match)',\n};\nconst apollo_raw = {\n  enrichment_run_id: ctx.run_id, brand: ctx.brand, brand_key: ctx.brand_key,\n  domain: domain, domain_source: ctx.domain_source, domain_source_url: ctx.domain_source_url,\n  org_json: JSON.stringify(org).slice(0, 900000),\n  people_json: JSON.stringify(peopleResp.people || []).slice(0, 900000),\n  match_json: JSON.stringify(person).slice(0, 400000),\n  annual_revenue_usd: revUsd, employees: org.estimated_num_employees || null,\n  founded_year: (typeof org.founded_year === 'number') ? org.founded_year : null,\n  technologies: techNames.length ? techNames.slice(0, 80).join(', ') : null,\n  people_found: (peopleResp.people || []).length, contact_admitted: hasPii, api_calls: 3,\n  dq_flags: flags.length ? flags.join('|') : null,\n};\nreturn [{ json: { lead, apollo_raw } }];\n"
+      }
+    },
+    {
+      "id": "n_apollosql",
+      "name": "Build APOLLO_RAW merge",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2800,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One idempotent MERGE for this brand's raw Apollo audit row.\nconst target = 'DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LANDING_APOLLO_RAW';\nconst COLS = [\"enrichment_run_id\", \"brand\", \"brand_key\", \"domain\", \"domain_source\", \"domain_source_url\", \"org_json\", \"people_json\", \"match_json\", \"annual_revenue_usd\", \"employees\", \"founded_year\", \"technologies\", \"people_found\", \"contact_admitted\", \"api_calls\", \"dq_flags\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = $('Build record').all().map(i=>i.json.apollo_raw).filter(r=>r && r.brand_key);\nif(!rows.length){ return [{ json: { sql: 'SELECT 1 /* no apollo rows */', rows: 0 } }]; }\nconst values = rows.map(r => '('+COLS.map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', ');\nconst src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.enrichment_run_id=s.enrichment_run_id AND t.brand_key=s.brand_key `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
+      }
+    },
+    {
+      "id": "n_apollomerge",
+      "name": "MERGE apollo raw",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        2980,
+        520
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      }
+    },
+    {
+      "id": "n_leadsql",
+      "name": "Build LEAD merge",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2800,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One idempotent MERGE for this brand's structured LEAD_ENRICHMENT row.\nconst target = 'DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LEAD_ENRICHMENT';\nconst COLS = [\"enrichment_run_id\", \"brand\", \"brand_key\", \"legal_name\", \"hq_country\", \"hq_city\", \"website\", \"primary_vertical\", \"operating_model\", \"revenue_band\", \"store_count_hint\", \"fields_json\", \"fields_grounded\", \"fields_withheld\", \"has_contact_pii\", \"pii_lawful_basis\", \"source_id\", \"source_name\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = $('Build record').all().map(i=>i.json.lead).filter(r=>r && r.brand_key);\nif(!rows.length){ return [{ json: { sql: 'SELECT 1 /* no lead rows */', rows: 0 } }]; }\nconst values = rows.map(r => '('+COLS.map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', ');\nconst src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.enrichment_run_id=s.enrichment_run_id AND t.brand_key=s.brand_key `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
+      }
+    },
+    {
+      "id": "n_leadmerge",
+      "name": "MERGE lead enrichment",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        2980,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      }
+    },
+    {
+      "id": "n_complete",
+      "name": "Complete run",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        180
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LEAD_ENRICHMENT_RUNS\nSET brands_processed      = (SELECT COUNT(*) FROM DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LEAD_ENRICHMENT WHERE enrichment_run_id = '{{ $('Set run_id').first().json.run_id }}'),\n    fields_grounded_total = (SELECT COALESCE(SUM(fields_grounded),0) FROM DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LEAD_ENRICHMENT WHERE enrichment_run_id = '{{ $('Set run_id').first().json.run_id }}'),\n    fields_withheld_total = (SELECT COALESCE(SUM(fields_withheld),0) FROM DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LEAD_ENRICHMENT WHERE enrichment_run_id = '{{ $('Set run_id').first().json.run_id }}'),\n    contacts_admitted     = (SELECT COUNT(*) FROM DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LEAD_ENRICHMENT WHERE enrichment_run_id = '{{ $('Set run_id').first().json.run_id }}' AND has_contact_pii),\n    api_calls             = (SELECT COALESCE(SUM(api_calls),0) FROM DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LANDING_APOLLO_RAW WHERE enrichment_run_id = '{{ $('Set run_id').first().json.run_id }}'),\n    ended_at = CURRENT_TIMESTAMP(), status = 'COMPLETE'\nWHERE enrichment_run_id = '{{ $('Set run_id').first().json.run_id }}'"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set run_id",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set run_id": {
+      "main": [
+        [
+          {
+            "node": "Fetch FX",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch FX": {
+      "main": [
+        [
+          {
+            "node": "Build FX merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build FX merge": {
+      "main": [
+        [
+          {
+            "node": "MERGE fx",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MERGE fx": {
+      "main": [
+        [
+          {
+            "node": "Get Brands",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Brands": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Brands",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Start run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Brands": {
+      "main": [
+        [
+          {
+            "node": "Complete run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build org request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build org request": {
+      "main": [
+        [
+          {
+            "node": "Apollo org enrich",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apollo org enrich": {
+      "main": [
+        [
+          {
+            "node": "Build people body",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build people body": {
+      "main": [
+        [
+          {
+            "node": "Apollo people search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apollo people search": {
+      "main": [
+        [
+          {
+            "node": "Pick contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick contact": {
+      "main": [
+        [
+          {
+            "node": "Apollo people match",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apollo people match": {
+      "main": [
+        [
+          {
+            "node": "Build record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build record": {
+      "main": [
+        [
+          {
+            "node": "Build LEAD merge",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build APOLLO_RAW merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build LEAD merge": {
+      "main": [
+        [
+          {
+            "node": "MERGE lead enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MERGE lead enrichment": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Brands",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build APOLLO_RAW merge": {
+      "main": [
+        [
+          {
+            "node": "MERGE apollo raw",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "footprint-option15"
+    }
+  ]
+}

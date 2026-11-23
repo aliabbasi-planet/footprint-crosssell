@@ -23,6 +23,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -99,6 +100,13 @@ METHOD = """
   the model is displayed for audit. If the model is unavailable, a deterministic fallback built from the same
   facts is shown instead and labelled as such.
 """
+
+CANDIDATE_BANNER = (
+    "Tier-B candidate track - non-sizing. Source: third-party / AI compilation (SerpAPI "
+    "Google + AI ICP via AI_WORKSPACE.LEAD_GEN). Every row is qualifies_for_sizing=false / "
+    "qualification_status=WITHHELD. These are counts and signals - a where-to-hunt map - kept "
+    "entirely separate from the Option A sizing marts and never added to them."
+)
 
 
 # -----------------------------------------------------------------------------
@@ -246,6 +254,254 @@ def render_answer(answer) -> None:
 
 
 # -----------------------------------------------------------------------------
+# Candidate study tracks (Tier B, non-sizing): rendered apart from the v2 marts.
+# -----------------------------------------------------------------------------
+MIDMARKET_DETAIL_CAP = 2000
+
+
+def _candidate_unavailable(tracks: data.CandidateTracks, table_label: str) -> None:
+    st.info(
+        f"{table_label} is not available in {DB}.{SCHEMA}. This Tier-B candidate track populates "
+        "only in the OPT15 candidate schema - set FOOTPRINT_SCHEMA=CROSSSELL_FOOTPRINT_OPT15 and "
+        "build the candidate marts.",
+        icon=":material/info:",
+    )
+    for notice in tracks.notices:
+        if table_label in notice:
+            st.caption(notice)
+
+
+def _candidate_export_context(export_context: dict, track: str, basis: str | None = None) -> dict:
+    """Export header for a candidate CSV: no v2 snapshot/scenario, explicit non-sizing."""
+    context = {
+        "track": track,
+        "tier": "B_CANDIDATE_NON_SIZING",
+        "qualification": "WITHHELD",
+        "exported_at_utc": export_context.get("exported_at_utc"),
+    }
+    if basis:
+        context["basis"] = basis
+    return context
+
+
+def render_footprint_gap(tracks: data.CandidateTracks, export_context: dict) -> None:
+    st.subheader("Footprint market gap - LEAD_GEN surveyed universe")
+    st.caption(
+        "A separate, count-based 'where to hunt' map over the sister team's surveyed universe "
+        "(SerpAPI Google + AI ICP via AI_WORKSPACE.LEAD_GEN), reconciled to Planet client names. "
+        "It is a prospect census, not a dense store footprint, and is independent of the sidebar "
+        "PoC filters and of the Option A sizing."
+    )
+    if not tracks.available.get("footprint_gap"):
+        _candidate_unavailable(tracks, "MART_LEADGEN_MARKET_GAP_OPT15")
+        return
+    gap = tracks.footprint_gap
+    st.warning(CANDIDATE_BANNER, icon=":material/science:")
+    if gap.empty:
+        st.info("The footprint-gap mart has no rows yet.")
+        return
+    fc = st.columns(2)
+    countries = fc[0].multiselect("Country", options(gap, "country"), key="fp_country",
+                                  placeholder="All countries")
+    verticals = fc[1].multiselect("Vertical", options(gap, "vertical"), key="fp_vertical",
+                                  placeholder="All verticals")
+    view = gap.copy()
+    if countries:
+        view = view[view["country"].astype(str).isin(countries)]
+    if verticals:
+        view = view[view["vertical"].astype(str).isin(verticals)]
+    view = view.reset_index(drop=True)
+    k = st.columns(5)
+    kpi(k[0], "Surveyed places", m.fmt_count(m.null_safe_sum(col(view, "surveyed_places"))),
+        help="Places observed in the LEAD_GEN survey. A prospect-census count, not a dense store footprint.")
+    kpi(k[1], "Uncovered (net-new)", m.fmt_count(m.null_safe_sum(col(view, "uncovered_places"))),
+        help="Surveyed places confirmed with no Planet relationship. A count, non-sizing: no value is implied.")
+    kpi(k[2], "ICP-qualified uncovered", m.fmt_count(m.null_safe_sum(col(view, "icp_qualified_uncovered"))),
+        help="Uncovered places whose AI ICP score clears the sister team's qualification threshold.")
+    kpi(k[3], "Reachable uncovered", m.fmt_count(m.null_safe_sum(col(view, "reachable_uncovered"))),
+        help="Uncovered places that also carry a contact signal in the surveyed data.")
+    kpi(k[4], "Country x vertical cells", m.fmt_count(len(view)))
+    s = st.columns(3)
+    kpi(s[0], "Tax-free signal places", m.fmt_count(m.null_safe_sum(col(view, "taxfree_signal_places"))))
+    kpi(s[1], "Payments signal places", m.fmt_count(m.null_safe_sum(col(view, "payments_signal_places"))))
+    kpi(s[2], "Competitor-provider places", m.fmt_count(m.null_safe_sum(col(view, "competitor_provider_places"))))
+    top = (view.assign(cell=view["country"].astype(str) + " \u00b7 " + view["vertical"].astype(str))
+           .sort_values("uncovered_places", ascending=False).head(12))
+    if not top.empty:
+        chart = alt.Chart(top).mark_bar().encode(
+            x=alt.X("uncovered_places:Q", title="Uncovered places (count, non-sizing)"),
+            y=alt.Y("cell:N", sort="-x", title=None),
+            tooltip=["cell", "uncovered_places", "icp_qualified_uncovered", "reachable_uncovered"],
+        ).properties(height=360, width="container")
+        st.altair_chart(chart)
+    table = pd.DataFrame({
+        "Country": col(view, "country"),
+        "Vertical": col(view, "vertical"),
+        "Surveyed": col(view, "surveyed_places").map(m.fmt_count),
+        "Uncovered (net-new)": col(view, "uncovered_places").map(m.fmt_count),
+        "ICP-qualified": col(view, "icp_qualified_uncovered").map(m.fmt_count),
+        "Reachable": col(view, "reachable_uncovered").map(m.fmt_count),
+        "Existing-client": col(view, "existing_client_places").map(m.fmt_count),
+        "Review-client": col(view, "review_client_places").map(m.fmt_count),
+        "Tax-free sig": col(view, "taxfree_signal_places").map(m.fmt_count),
+        "Payments sig": col(view, "payments_signal_places").map(m.fmt_count),
+        "Competitor prov": col(view, "competitor_provider_places").map(m.fmt_count),
+        "Penetration %": col(view, "surveyed_penetration_pct").map(lambda v: m.fmt_pct(v, "n/a", digits=1)),
+        "Sizing": col(view, "qualification_status"),
+    })
+    st.dataframe(table, hide_index=True, width="stretch")
+    st.caption(
+        f"Source: {first_value(gap, 'source_name') or 'n/a'} \u00b7 basis: "
+        f"{first_value(gap, 'market_gap_basis') or 'n/a'}"
+    )
+    download(view, "Download footprint gap (CSV)", "leadgen_footprint_gap.csv", "dl_fp_gap",
+             _candidate_export_context(export_context, "leadgen_footprint_gap_non_sizing",
+                                       first_value(gap, "market_gap_basis")))
+
+
+def render_midmarket(tracks: data.CandidateTracks, export_context: dict) -> None:
+    st.subheader("Mid-market cross-sell - LEAD_GEN eligible product gaps")
+    st.caption(
+        "Eligibility-gated cross-sell over the LEAD_GEN surveyed brands: one row per brand x country "
+        "x eligible product family, with the AI/third-party wedge and the go-to-market motion. "
+        "Independent of the sidebar PoC filters and never blended with the sizing marts."
+    )
+    if not tracks.available.get("midmarket"):
+        _candidate_unavailable(tracks, "MART_LEADGEN_MIDMARKET_CROSSSELL_OPT15")
+        return
+    mm = tracks.midmarket
+    st.warning(CANDIDATE_BANNER, icon=":material/science:")
+    if mm.empty:
+        st.info("The mid-market cross-sell mart has no rows yet.")
+        return
+    st.markdown("**Wedge x motion (rows / distinct brands)**")
+    pivot = (mm.groupby(["crosssell_wedge", "motion"])
+             .agg(rows=("brand_key", "size"), brands=("brand_key", "nunique"))
+             .reset_index().sort_values("rows", ascending=False))
+    st.dataframe(pivot.rename(columns={
+        "crosssell_wedge": "Wedge", "motion": "Motion", "rows": "Rows", "brands": "Brands"}),
+        hide_index=True, width="stretch")
+    f = st.columns(3)
+    wedges = f[0].multiselect("Wedge", options(mm, "crosssell_wedge"), key="mm_wedge", placeholder="All wedges")
+    motions = f[1].multiselect("Motion", options(mm, "motion"), key="mm_motion", placeholder="All motions")
+    families = f[2].multiselect("Product family", options(mm, "product_family"), key="mm_family",
+                                placeholder="All families")
+    g = st.columns(3)
+    countries = g[0].multiselect("Country", options(mm, "country"), key="mm_country", placeholder="All countries")
+    verticals = g[1].multiselect("Vertical", options(mm, "vertical"), key="mm_vertical", placeholder="All verticals")
+    signalled_only = g[2].toggle("Signalled only", key="mm_signalled",
+                                 help="Exclude ELIGIBLE_NO_SIGNAL rows (keep tax-free / payments / competitor signals).")
+    view = mm.copy()
+    for column, chosen in (("crosssell_wedge", wedges), ("motion", motions), ("product_family", families),
+                           ("country", countries), ("vertical", verticals)):
+        if chosen:
+            view = view[view[column].astype(str).isin(chosen)]
+    if signalled_only:
+        view = view[view["crosssell_wedge"].astype(str) != "ELIGIBLE_NO_SIGNAL"]
+    view = view.reset_index(drop=True)
+    k = st.columns(4)
+    kpi(k[0], "Rows in view", m.fmt_count(len(view)))
+    kpi(k[1], "Distinct brands", m.fmt_count(col(view, "brand_key").nunique()))
+    signalled = view[col(view, "crosssell_wedge").astype(str) != "ELIGIBLE_NO_SIGNAL"]
+    kpi(k[2], "Signalled rows", m.fmt_count(len(signalled)),
+        help="Rows carrying a tax-free, payments or competitor-provider signal.")
+    displace = view[col(view, "crosssell_wedge").astype(str) == "DISPLACE_COMPETITOR_PROVIDER"]
+    kpi(k[3], "Competitor-displacement leads", m.fmt_count(len(displace)),
+        help="A named competitor provider appears in the surveyed rationale - the sharpest leads.")
+    if not displace.empty:
+        st.markdown("**Competitor-displacement leads (named competitor in rationale)**")
+        st.dataframe(pd.DataFrame({
+            "Brand": col(displace, "prospect_name"),
+            "Country": col(displace, "country"),
+            "Product": col(displace, "product_family"),
+            "Competitor": col(displace, "competitor_provider"),
+            "Motion": col(displace, "motion"),
+            "ICP": col(displace, "icp_score").map(m.fmt_count),
+        }), hide_index=True, width="stretch")
+    st.markdown("**Opportunities in view**")
+    shown = view.head(MIDMARKET_DETAIL_CAP)
+    st.dataframe(pd.DataFrame({
+        "Brand": col(shown, "prospect_name"),
+        "Country": col(shown, "country"),
+        "Vertical": col(shown, "vertical"),
+        "Product family": col(shown, "product_family"),
+        "Wedge": col(shown, "crosssell_wedge"),
+        "Motion": col(shown, "motion"),
+        "Competitor": col(shown, "competitor_provider"),
+        "Tax-free sig": col(shown, "taxfree_signal"),
+        "Payments sig": col(shown, "payments_signal"),
+        "ICP": col(shown, "icp_score").map(m.fmt_count),
+        "Revenue basis": col(shown, "revenue_basis"),
+        "Sizing": ["non-sizing (WITHHELD)"] * len(shown),
+    }), hide_index=True, width="stretch")
+    if len(view) > MIDMARKET_DETAIL_CAP:
+        st.caption(
+            f"Showing the first {MIDMARKET_DETAIL_CAP:,} of {len(view):,} rows. Narrow with the filters "
+            "above, or download the full filtered set below."
+        )
+    with st.expander("Explainability (per opportunity)", icon=":material/fact_check:"):
+        if view.empty:
+            st.caption("No rows in view.")
+        else:
+            labels = (view["prospect_name"].astype(str) + " \u00b7 " + view["country"].astype(str)
+                      + " \u00b7 " + col(view, "product_family").astype(str)).tolist()
+            choice = st.selectbox("Opportunity", range(len(view)), format_func=labels.__getitem__, key="mm_explain")
+            row = view.iloc[choice].to_dict()
+            parsed = m.parse_json_dict(row.get("explainability"))
+            if parsed is not None:
+                st.json(parsed)
+            else:
+                st.text(str(row.get("explainability") or "No explainability recorded."))
+            st.caption(f"Source: {row.get('source_name') or 'n/a'} \u00b7 revenue basis: "
+                       f"{row.get('revenue_basis') or 'n/a'}")
+    download(view, "Download mid-market cross-sell (CSV)", "leadgen_midmarket_crosssell.csv", "dl_mm",
+             _candidate_export_context(export_context, "leadgen_midmarket_crosssell_non_sizing"))
+
+
+def render_ai_mode(tracks: data.CandidateTracks, export_context: dict) -> None:
+    st.subheader("AI-Mode discovery - merchant-seeded footprint lane")
+    if not tracks.available.get("ai_mode"):
+        _candidate_unavailable(tracks, "MART_AI_MODE_DISCOVERY_OPT15")
+        return
+    ai = tracks.ai_mode
+    st.warning(CANDIDATE_BANNER, icon=":material/science:")
+    if ai.empty:
+        st.info(
+            "Built but not yet run - 0 rows. This lane asks Google AI Mode (via SerpAPI) a "
+            "merchant-seeded footprint question per PoC merchant x country, then compares the cited "
+            "count to Planet's internal payment points and to Option A. It needs the SERPAPI key "
+            "before it can run (add it via secrets, then run the ai-mode ingestion and rebuild). "
+            "Until then nothing is shown here - no figure is fabricated.",
+            icon=":material/key_off:",
+        )
+        st.caption(
+            "When populated it will show, per merchant x country: AI-cited units, internal payment "
+            "points, the uncovered gap, how the AI count compares to Option A (ai_vs_option_a), the "
+            "citation URL and as-of, and eligible cross-sell wedges - all REQUIRES_REVIEW / non-sizing."
+        )
+        return
+    st.dataframe(pd.DataFrame({
+        "Merchant": col(ai, "merchant"),
+        "Country": col(ai, "country"),
+        "AI units": col(ai, "ai_units").map(m.fmt_count),
+        "Internal points": col(ai, "internal_payment_points").map(m.fmt_count),
+        "Uncovered gap": col(ai, "ai_uncovered_gap").map(m.fmt_count),
+        "AI vs Option A": col(ai, "ai_vs_option_a"),
+        "Source": col(ai, "footprint_source_url"),
+        "As of": col(ai, "footprint_as_of"),
+        "Sizing": col(ai, "qualification_status"),
+    }), hide_index=True, width="stretch",
+        column_config={"Source": st.column_config.LinkColumn("Source", display_text="open")})
+    st.caption(
+        f"Source kind: {first_value(ai, 'source_kind') or 'n/a'} \u00b7 review: "
+        f"{first_value(ai, 'review_state') or 'n/a'}. AI synthesis is REQUIRES_REVIEW - it can never "
+        "outrank Option A and is never used for sizing."
+    )
+    download(ai, "Download AI-Mode discovery (CSV)", "ai_mode_discovery.csv", "dl_aimode",
+             _candidate_export_context(export_context, "ai_mode_discovery_non_sizing"))
+
+
+# -----------------------------------------------------------------------------
 # Load (per session, TTL, explicit refresh)
 # -----------------------------------------------------------------------------
 with st.sidebar:
@@ -272,6 +528,14 @@ except Exception as exc:
 
 summary, ledger, readiness, run = bundle.summary, bundle.ledger, bundle.readiness, bundle.run
 snapshot_id, policy_id = run.get("snapshot_id"), run.get("policy_version")
+
+# Candidate study tracks load independently and never block the v2 dashboard.
+tracks = data.session_tracks(
+    st.session_state,
+    lambda: data.load_candidate_tracks(run_query, DB, SCHEMA),
+    ttl_seconds=DATA_TTL_SECONDS,
+    refresh=refresh,
+)
 
 # -----------------------------------------------------------------------------
 # Filters: one set for every tab; reset touches filter keys only.
@@ -318,12 +582,16 @@ if bundle.mode == "legacy":
 for notice in bundle.notices:
     st.caption(notice)
 
-tab_summary, tab_opps, tab_insights, tab_evidence, tab_chat = st.tabs([
+(tab_summary, tab_opps, tab_insights, tab_evidence, tab_chat,
+ tab_fp_gap, tab_midmarket, tab_aimode) = st.tabs([
     ":material/dashboard: Steering summary",
     ":material/target: Opportunities",
     ":material/lightbulb: Insights & narrative",
     ":material/fact_check: Evidence & method",
     ":material/forum: Ask the analyst",
+    ":material/travel_explore: Footprint gap (LEAD_GEN)",
+    ":material/handshake: Mid-market cross-sell (LEAD_GEN)",
+    ":material/smart_toy: AI-Mode discovery",
 ])
 
 # -----------------------------------------------------------------------------
@@ -726,3 +994,17 @@ with tab_chat:
                         {"role": "assistant", "answer": answer},
                     ]
                     st.session_state[ui.CHAT_TURNS] = [*st.session_state[ui.CHAT_TURNS], answer.to_turn()]
+
+# -----------------------------------------------------------------------------
+# Candidate study tracks (Tier B, non-sizing). Separate from the v2 sizing marts
+# above: these are counts/signals over the LEAD_GEN surveyed universe plus the
+# merchant-seeded AI-Mode lane. They use their own in-tab controls.
+# -----------------------------------------------------------------------------
+with tab_fp_gap:
+    render_footprint_gap(tracks, export_context)
+
+with tab_midmarket:
+    render_midmarket(tracks, export_context)
+
+with tab_aimode:
+    render_ai_mode(tracks, export_context)

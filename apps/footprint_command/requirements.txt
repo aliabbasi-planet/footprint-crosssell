@@ -1,0 +1,17 @@
+# Planet Footprint Command Center — executive app dependencies
+# (local Streamlit; also suitable for Streamlit-in-Snowflake with a matching environment)
+streamlit>=1.40
+snowflake-snowpark-python
+snowflake-connector-python>=3.6
+pandas
+numpy
+scipy
+plotly
+matplotlib
+pillow
+# advanced PDF report + real digital signature
+reportlab
+pypdf
+pyhanko
+pyhanko-certvalidator
+cryptography

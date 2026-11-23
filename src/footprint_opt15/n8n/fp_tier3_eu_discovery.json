@@ -1,0 +1,508 @@
+{
+  "name": "fp_tier3_eu_discovery",
+  "nodes": [
+    {
+      "id": "t_trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "t_runid",
+      "name": "Set run_id",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a",
+              "name": "run_id",
+              "type": "string",
+              "value": "={{ 'tier3-eu-' + $now.format('yyyyLLdd-HHmmss') }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "t_getjobs",
+      "name": "Get Approved Jobs",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        640,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT job_id, merchant, country, region_code, enterprise_flag\nFROM DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.FOOTPRINT_DISCOVERY_JOBS\nWHERE country_basis = 'TIER3_EU' AND status = 'APPROVED'\nORDER BY merchant, country"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      }
+    },
+    {
+      "id": "t_startrun",
+      "name": "Start run",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        840,
+        140
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.AI_MODE_RUNS (ai_run_id, engine, jobs_requested, status)\nVALUES ('{{ $('Set run_id').first().json.run_id }}', 'google_ai_mode', {{ $('Get Approved Jobs').all().length }}, 'RUNNING')"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "t_loop",
+      "name": "Loop Over Jobs",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1040,
+        300
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "t_buildq",
+      "name": "Build questions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\nconst runId = $('Set run_id').first().json.run_id;\nconst HL = {AT:'de',BE:'nl',CZ:'cs',DK:'da',FI:'fi',FR:'fr',DE:'de',GR:'el',\n  IS:'is',IE:'en',IT:'it',LU:'fr',MC:'fr',NL:'nl',NO:'no',PL:'pl',\n  PT:'pt',ES:'es',SE:'sv',CH:'de',GB:'en'};\n\n// Location type per brand — Group A only (25 brands)\nconst LOC = {\n  'MARRIOTT':'hotels and resorts',\n  'IHG HOTELS':'hotels',\n  'RADISSON':'hotels',\n  'SCANDIC HOTELS':'hotels',\n  'NH HOTEL GROUP':'hotels',\n  'STARBUCKS':'coffee shops and stores',\n  'BURGER KING':'restaurants',\n  'SSP':'food and beverage outlets',\n  'DOLCE & GABBANA':'stores and boutiques',\n  'LUXOTTICA':'optical retail stores (Sunglass Hut, LensCrafters, Ray-Ban, etc.)',\n  'SUBDUED':'clothing stores',\n  'SOHO HOUSE':'members clubs and hotels',\n  'WHITBREAD':'hotels (Premier Inn) and restaurants',\n  'FNAC':'electronics and media retail stores',\n  'EUROPCAR':'car rental branches',\n  'MANDARIN ORIENTAL':'luxury hotels',\n  'ROSEWOOD HOTELS':'luxury hotels',\n  'KRISPY KREME':'donut shops and stores',\n  'PRINTEMPS':'department stores',\n  'SELFRIDGES & CO':'department stores',\n  'AMERICAN VINTAGE':'clothing stores',\n  'ISABEL MARANT':'fashion boutiques',\n  'APM MONACO':'jewelry stores and boutiques',\n  'CLERMONT HOTELS':'hotels',\n  'GLH HOTELS':'hotels',\n};\n\nfunction brandKey(name){ return String(name||'').toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim(); }\n\nconst out = [];\nfor (const item of $input.all()){\n  const j = item.json;\n  const merchant = String(j.merchant ?? j.MERCHANT ?? '').trim();\n  const country  = String(j.country  ?? j.COUNTRY  ?? '').trim();\n  const jobId    = j.job_id ?? j.JOB_ID ?? null;\n  const entFlag  = j.enterprise_flag ?? j.ENTERPRISE_FLAG ?? null;\n  const region   = String(j.region_code ?? j.REGION_CODE ?? '').trim().toUpperCase();\n  const gl       = region ? region.toLowerCase() : null;\n  const hl       = HL[region] || 'en';\n  const bk       = brandKey(merchant);\n  const loc      = LOC[bk] || LOC[merchant.toUpperCase()] || 'physical locations';\n\n  const question = `How many ${merchant} ${loc} are currently open and operating in ${country}?\n\nSTRICT RULES — follow these exactly:\n1. Report ONLY the number of PHYSICAL locations (stores, hotels, restaurants, branches, outlets). Do NOT count rooms, units, terminals, or franchise agreements.\n2. Use ONLY data from verifiable sources: the brand's official store locator or website, Wikipedia, the brand's latest annual report, or major industry databases.\n3. If you CANNOT find a reliable, citable number for ${merchant} in ${country}, respond with exactly: \"NO VERIFIABLE DATA for ${merchant} in ${country}\"\n4. Do NOT estimate, guess, or approximate. Do NOT use phrases like \"approximately\" or \"around\" unless the source itself uses that word.\n5. Cite the EXACT source URL where this number can be independently verified by anyone.\n6. State the year or date the number refers to.\n\nRequired response format:\n${country}: [NUMBER] ${loc}\nSource: [URL]\nYear: [YEAR]`;\n\n  out.push({ json: {\n    run_id: runId, job_id: jobId, merchant, brand_key: bk,\n    country, enterprise_flag: entFlag, question_kind: 'TIER3_COUNTRY',\n    question, engine: 'google_ai_mode', gl, hl, location: null,\n    region_code: region || null, search_area: null,\n  }});\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "t_http",
+      "name": "SerpApi AI Mode",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1460,
+        400
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://serpapi.com/search.json",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "engine",
+              "value": "google_ai_mode"
+            },
+            {
+              "name": "q",
+              "value": "={{ $json.question }}"
+            },
+            {
+              "name": "gl",
+              "value": "={{ $json.gl || undefined }}"
+            },
+            {
+              "name": "hl",
+              "value": "={{ $json.hl || 'en' }}"
+            }
+          ]
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "REPLACE_ME",
+          "name": "SerpApi key (api_key query param)"
+        }
+      }
+    },
+    {
+      "id": "t_parse",
+      "name": "Parse + gate signals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\nconst NOUNS = [\"coffee shops\",\"coffee shop\",\"locations\",\"location\",\"outlets\",\"outlet\",\n  \"restaurants\",\"restaurant\",\"properties\",\"property\",\"branches\",\"branch\",\"stores\",\"store\",\n  \"hotels\",\"hotel\",\"cafes\",\"cafe\",\"shops\",\"shop\",\"sites\",\"site\",\"bars\",\"bar\",\"kiosks\",\"kiosk\",\n  \"boutiques\",\"boutique\",\"resorts\",\"resort\",\"clubs\",\"club\",\"supermarkets\",\"supermarket\",\n  \"hypermarkets\",\"hypermarket\",\"departments\",\"department\"];\n\nfunction blockText(b){\n  if(!b||typeof b!=='object') return '';\n  const parts=[];\n  if(b.snippet) parts.push(String(b.snippet));\n  for(const it of (b.list||[])){\n    if(it&&typeof it==='object'){\n      if(it.title) parts.push(String(it.title));\n      for(const inner of (it.text_blocks||[])) parts.push(blockText(inner));\n      if(it.snippet) parts.push(String(it.snippet));\n    }\n  }\n  return parts.filter(Boolean).join('\\n');\n}\nfunction answerText(p){ return (p.text_blocks||[]).map(blockText).join('\\n').trim(); }\nfunction refList(p){\n  const out=[],seen=new Set();\n  for(const r of (p.references||[])){\n    if(!r||typeof r!=='object') continue;\n    const url=r.link||r.url; if(!url||seen.has(url)) continue;\n    seen.add(url);\n    out.push({index:r.index??null,url,title:r.title??null,source:r.source??null});\n  }\n  return out;\n}\nfunction toInt(raw){\n  const d=String(raw||'').replace(/[,\\s]/g,'');\n  if(/^\\d+$/.test(d)&&d.length<=6) return parseInt(d,10);\n  const m2=String(raw||'').match(/(\\d[\\d,]*)/);\n  if(m2){const v=m2[1].replace(/,/g,''); if(/^\\d+$/.test(v)&&v.length<=6) return parseInt(v,10);}\n  return null;\n}\nfunction esc(s){ return s.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&'); }\nconst COUNT_RE = new RegExp('([0-9][0-9,\\\\.\\\\s]{0,9})\\\\s*\\\\+?\\\\s*(?:'+NOUNS.map(esc).join('|')+')\\\\b','ig');\n\nconst builds = $('Build questions').all();\nconst inputs = $input.all();\nconst out = [];\n\nfor(let idx=0; idx<inputs.length; idx++){\n  const ctx = (builds[idx]&&builds[idx].json)?builds[idx].json:{};\n  const payload = inputs[idx].json||{};\n  const meta = payload.search_metadata||{};\n  const text = answerText(payload);\n  const md = payload.reconstructed_markdown??null;\n  const references = refList(payload);\n  const answer = text||(md||'');\n  const createdAt = meta.created_at||null;\n  const asOf = (createdAt&&/^\\d{4}-\\d{2}-\\d{2}/.test(createdAt))?createdAt.slice(0,10)\n             :new Date().toISOString().slice(0,10);\n  const flags=[];\n  if(!answer) flags.push('EMPTY_ANSWER');\n  if(!references.length) flags.push('NO_CITATIONS');\n\n  const low = answer.toLowerCase();\n  const noVerifiable = low.includes('no verifiable data') || low.includes('no reliable data')\n    || low.includes('could not find') || low.includes('no publicly available')\n    || low.includes('does not operate') || low.includes('no presence')\n    || low.includes('zero ') || low.includes('has no ')\n    || low.includes('not currently operate') || low.includes('0 locations')\n    || low.includes('does not have any');\n  if(noVerifiable) flags.push('NO_VERIFIABLE_DATA');\n\n  const raw = {\n    job_id:ctx.job_id??null, merchant:ctx.merchant??null, brand_key:ctx.brand_key??null,\n    country:ctx.country??null, enterprise_flag:ctx.enterprise_flag??null,\n    question_kind:'TIER3_COUNTRY', question:ctx.question??null,\n    engine:'google_ai_mode', answer_markdown:md, answer_text:text,\n    references_json:JSON.stringify(references), citation_count:references.length,\n    ai_mode_url:meta.google_ai_mode_url||null, search_id:meta.id||null,\n    dq_flags:flags.length?flags.join('|'):null,\n    raw_payload:JSON.stringify(payload).slice(0,1000000),\n  };\n\n  const ref0 = references[0]||null;\n  const signals = [];\n\n  if(noVerifiable){\n    signals.push({\n      job_id:ctx.job_id??null, merchant:ctx.merchant??null, brand_key:ctx.brand_key??null,\n      country:ctx.country??null, signal_type:'FOOTPRINT_COUNT', product_family:null,\n      signal_key:'ALL', value_number:0, value_text:'NO_VERIFIABLE_DATA', value_unit:'zero_or_no_data',\n      source_url:ref0?ref0.url:null, citation_title:ref0?ref0.title:null,\n      snippet:'No verifiable data / zero presence', confidence:0.7,\n      method:'AI_MODE_SYNTHESIS', as_of_period:asOf, dq_flags:'NO_VERIFIABLE_DATA',\n    });\n  } else if(answer){\n    // extract the best count\n    let best=null;\n    const countryLow = String(ctx.country||'').toLowerCase();\n    const lines = answer.split(/\\n/).map(s=>s.trim()).filter(Boolean);\n    for(const line of lines){\n      const mentions = line.toLowerCase().includes(countryLow);\n      COUNT_RE.lastIndex=0; let m;\n      while((m=COUNT_RE.exec(line))!==null){\n        const v=toInt(m[1]); if(v===null||v>50000) continue;\n        const cand=[mentions?1:0, v, line];\n        if(best===null||cand[0]>best[0]||(cand[0]===best[0]&&cand[1]>best[1])) best=cand;\n      }\n    }\n    // also try \"Country: NUMBER\" pattern\n    if(!best){\n      const cre = new RegExp(esc(ctx.country||'xxx')+'\\\\s*[:\\\\-—]\\\\s*([0-9][0-9,]*)', 'i');\n      const cm = cre.exec(answer);\n      if(cm){ const v=toInt(cm[1]); if(v!==null&&v<=50000) best=[1,v,cm[0]]; }\n    }\n    if(best){\n      signals.push({\n        job_id:ctx.job_id??null, merchant:ctx.merchant??null, brand_key:ctx.brand_key??null,\n        country:ctx.country??null, signal_type:'FOOTPRINT_COUNT', product_family:null,\n        signal_key:'ALL', value_number:best[1], value_text:null,\n        value_unit:'verified_count', source_url:ref0?ref0.url:null,\n        citation_title:ref0?ref0.title:null, snippet:String(best[2]).slice(0,500),\n        confidence:ref0?0.6:0.3, method:'AI_MODE_SYNTHESIS', as_of_period:asOf, dq_flags:null,\n      });\n    } else {\n      signals.push({\n        job_id:ctx.job_id??null, merchant:ctx.merchant??null, brand_key:ctx.brand_key??null,\n        country:ctx.country??null, signal_type:'FOOTPRINT_COUNT', product_family:null,\n        signal_key:'ALL', value_number:null, value_text:'UNPARSEABLE',\n        value_unit:null, source_url:ref0?ref0.url:null,\n        citation_title:ref0?ref0.title:null, snippet:answer.slice(0,200),\n        confidence:0.0, method:'AI_MODE_SYNTHESIS', as_of_period:asOf, dq_flags:'UNPARSEABLE',\n      });\n    }\n  }\n  out.push({ json: { raw, signals } });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "t_rawsql",
+      "name": "Build RAW MERGE",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1860,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const target = 'DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LANDING_AI_MODE_RAW';\nconst runId = $('Set run_id').first().json.run_id;\nconst COLS = [\"ai_run_id\", \"job_id\", \"merchant\", \"brand_key\", \"country\", \"enterprise_flag\", \"question_kind\", \"question\", \"engine\", \"answer_markdown\", \"answer_text\", \"references_json\", \"citation_count\", \"ai_mode_url\", \"search_id\", \"dq_flags\", \"raw_payload\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = $input.all().map(i=>i.json.raw)\n  .filter(r=>r && r.job_id!==null && r.job_id!==undefined && r.question_kind);\nif(!rows.length){ return [{ json: { sql: 'SELECT 1', rows: 0 } }]; }\nconst values = rows.map(r => '('+lit(runId)+', '+COLS.slice(1).map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', '); const src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.ai_run_id=s.ai_run_id AND t.job_id=s.job_id AND t.question_kind=s.question_kind `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
+      }
+    },
+    {
+      "id": "t_rawmerge",
+      "name": "MERGE raw",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        2060,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      }
+    },
+    {
+      "id": "t_sigsql",
+      "name": "Build SIGNAL MERGE",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2260,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const target = 'DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LANDING_AI_MODE_SIGNAL';\nconst runId = $('Set run_id').first().json.run_id;\nconst COLS = [\"ai_run_id\", \"job_id\", \"merchant\", \"brand_key\", \"country\", \"signal_type\", \"product_family\", \"signal_key\", \"value_number\", \"value_text\", \"value_unit\", \"source_url\", \"citation_title\", \"snippet\", \"confidence\", \"method\", \"as_of_period\", \"dq_flags\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = [];\nfor(const it of $input.all()){ for(const s of (it.json.signals||[])){ if(s) rows.push(s); } }\nif(!rows.length){ return [{ json: { sql: 'SELECT 1', rows: 0 } }]; }\nconst values = rows.map(r => '('+lit(runId)+', '+COLS.slice(1).map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', '); const src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.ai_run_id=s.ai_run_id AND t.job_id=s.job_id AND t.signal_type=s.signal_type `\n  + `AND COALESCE(t.country,'')=COALESCE(s.country,'') AND t.signal_key=s.signal_key `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
+      }
+    },
+    {
+      "id": "t_sigmerge",
+      "name": "MERGE signals",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        2460,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      }
+    },
+    {
+      "id": "t_complete",
+      "name": "Complete run",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        1260,
+        180
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.AI_MODE_RUNS t SET t.jobs_processed=r.jp, t.questions_asked=r.qa, t.api_calls=r.ac,\n  t.signals_grounded=COALESCE(g.sg,0), t.signals_withheld=r.sw, t.est_cost_usd=r.ec,\n  t.ended_at=CURRENT_TIMESTAMP(), t.status='COMPLETE'\nFROM (SELECT COUNT(DISTINCT job_id) AS jp, COUNT(*) AS qa, COUNT(*) AS ac,\n  SUM(IFF(dq_flags LIKE '%NO_CITATIONS%',1,0)) AS sw, COUNT(*)*0.02 AS ec\n  FROM DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LANDING_AI_MODE_RAW WHERE ai_run_id='{{ $('Set run_id').first().json.run_id }}') r\nCROSS JOIN (SELECT COUNT(*) AS sg FROM DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.LANDING_AI_MODE_SIGNAL WHERE ai_run_id='{{ $('Set run_id').first().json.run_id }}') g\nWHERE t.ai_run_id='{{ $('Set run_id').first().json.run_id }}'"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "t_done",
+      "name": "Mark jobs DONE",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        1460,
+        180
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.FOOTPRINT_DISCOVERY_JOBS SET status='DONE', run_id='{{ $('Set run_id').first().json.run_id }}'\nWHERE status='APPROVED' AND country_basis='TIER3_EU'"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "t_cortex",
+      "name": "Cortex extract facts",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        1660,
+        180
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=CALL DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.SP_AI_MODE_EXTRACT('{{ $('Set run_id').first().json.run_id }}', 'claude-sonnet-4-6', 0, FALSE)"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "t_cb",
+      "name": "Cortex count_basis",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        1860,
+        180
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=CALL DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15.SP_AI_MODE_COUNT_BASIS('{{ $('Set run_id').first().json.run_id }}', 'claude-sonnet-4-6', 0)"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake OPT15 (service)"
+        }
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set run_id",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set run_id": {
+      "main": [
+        [
+          {
+            "node": "Get Approved Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Approved Jobs": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Jobs",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Start run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Jobs": {
+      "main": [
+        [
+          {
+            "node": "Complete run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build questions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build questions": {
+      "main": [
+        [
+          {
+            "node": "SerpApi AI Mode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SerpApi AI Mode": {
+      "main": [
+        [
+          {
+            "node": "Parse + gate signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse + gate signals": {
+      "main": [
+        [
+          {
+            "node": "Build RAW MERGE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build RAW MERGE": {
+      "main": [
+        [
+          {
+            "node": "MERGE raw",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MERGE raw": {
+      "main": [
+        [
+          {
+            "node": "Build SIGNAL MERGE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build SIGNAL MERGE": {
+      "main": [
+        [
+          {
+            "node": "MERGE signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MERGE signals": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete run": {
+      "main": [
+        [
+          {
+            "node": "Mark jobs DONE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark jobs DONE": {
+      "main": [
+        [
+          {
+            "node": "Cortex extract facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cortex extract facts": {
+      "main": [
+        [
+          {
+            "node": "Cortex count_basis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "footprint-option15"
+    },
+    {
+      "name": "tier3-eu"
+    }
+  ]
+}

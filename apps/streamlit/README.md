@@ -8,13 +8,20 @@ The dashboard reads existing Snowflake marts. It does not create them, research
 new merchants, generate AI briefings or show pre-generated narratives. You need
 an authorized Snowflake connection even though the code repository is public.
 
-It has four tabs: **Steering summary** (all nine merchants), **Opportunities**
-(the value ledger for one scenario), **Evidence & method** (gates, citations and
-run context) and **Ask the analyst** (optional Cortex Agent chat). Observed
-revenue, qualified scenario values, the illustrative legacy scenario and
-withheld/unknown opportunity are shown separately and never added together. An
-unknown value is shown as a status such as *No supported total yet*, never as
-zero. Internal counts are payment points (source UIDs), not stores.
+It has eight tabs. Five cover the Option A steering contract: **Steering summary**
+(all nine merchants), **Opportunities** (the value ledger for one scenario),
+**Insights & narrative** (ranked gaps with grounded explanations), **Evidence &
+method** (gates, citations and run context) and **Ask the analyst** (optional
+Cortex Agent chat). Three more are **Tier-B candidate, non-sizing** study tracks
+that populate only against the OPT15 candidate schema: **Footprint gap (LEAD_GEN)**
+and **Mid-market cross-sell (LEAD_GEN)** over the surveyed LEAD_GEN universe, and
+**AI-Mode discovery** (the merchant-seeded Google AI Mode lane, empty until its
+SerpAPI key is configured). Observed revenue, qualified scenario values, the
+illustrative legacy scenario and withheld/unknown opportunity are shown separately
+and never added together; the candidate tracks are counts and signals kept apart
+from the Option A sizing and never added to it. An unknown value is shown as a
+status such as *No supported total yet*, never as zero. Internal counts are payment
+points (source UIDs), not stores.
 
 ## Prerequisites
 
@@ -232,6 +239,24 @@ warning, labels every value illustrative and unvalidated, hides the legacy
 coverage ratios (they divide independent counts) and disables chat.
 `MART_MERCHANT_NARRATIVES` is no longer read. To read the v2 candidate, see
 [Run the v2 candidate](#run-the-v2-candidate).
+
+### Candidate study marts (Tier B, non-sizing)
+
+Three further tabs surface this release's candidate work. They load independently of
+the v2 contract and appear only when these marts exist - set
+`FOOTPRINT_SCHEMA=CROSSSELL_FOOTPRINT_OPT15` (see
+[Run the v2 candidate](#run-the-v2-candidate)). In any other schema the tabs show a
+clear "not available" note and the rest of the dashboard is unaffected.
+
+| Mart | Tab | Purpose |
+|---|---|---|
+| `MART_LEADGEN_MARKET_GAP_OPT15` | Footprint gap (LEAD_GEN) | Count-based country x vertical market gap over the surveyed LEAD_GEN universe |
+| `MART_LEADGEN_MIDMARKET_CROSSSELL_OPT15` | Mid-market cross-sell (LEAD_GEN) | Eligibility-gated brand x country x product cross-sell with AI/third-party wedges |
+| `MART_AI_MODE_DISCOVERY_OPT15` | AI-Mode discovery | Merchant-seeded Google AI Mode footprint lane (empty until its SerpAPI key is configured) |
+
+Every row in these marts is `qualifies_for_sizing=false` / `qualification_status=WITHHELD`:
+they are counts and signals, never a monetary size, and are never blended with the
+Option A sizing marts.
 
 Your configured Snowflake role needs access to these objects and a usable query
 warehouse. Ask the data owner to provision access or build missing marts; the

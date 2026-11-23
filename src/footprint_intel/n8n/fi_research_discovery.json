@@ -1,0 +1,555 @@
+{
+  "name": "fi_research_discovery",
+  "nodes": [
+    {
+      "id": "n_trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n_runid",
+      "name": "Set run_id",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a_runid",
+              "name": "run_id",
+              "type": "string",
+              "value": "={{ 'fi-' + $now.format('yyyyLLdd-HHmmss') }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n_getjobs",
+      "name": "Get Approved Jobs",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        640,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT job_id, brand, country, engine, question_kind, query, region_code, search_area\nFROM DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.RESEARCH_JOBS\nWHERE status = 'APPROVED'\nORDER BY priority DESC NULLS LAST, brand, country"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake FI (EEA service role)"
+        }
+      }
+    },
+    {
+      "id": "n_startrun",
+      "name": "Start run",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        840,
+        140
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.RESEARCH_RUNS (run_id, jobs_requested, status)\nVALUES ('{{ $('Set run_id').first().json.run_id }}', {{ $('Get Approved Jobs').all().length }}, 'RUNNING')"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake FI (EEA service role)"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "n_loop",
+      "name": "Loop Over Jobs",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1040,
+        300
+      ],
+      "parameters": {
+        "batchSize": 10,
+        "options": {}
+      }
+    },
+    {
+      "id": "n_buildreq",
+      "name": "Build request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One item per job. The Planner (Cortex) already wrote the exact `query` and\n// `engine` into the job row; this node only adds locale hints (gl/hl) and the\n// per-engine extra params. No question text is invented here.\nconst runId = $('Set run_id').first().json.run_id;\nconst HL_BY_REGION = { AT:'de',BE:'nl',CZ:'cs',DK:'da',FI:'fi',FR:'fr',DE:'de',GR:'el',\n  IS:'is',IE:'en',IT:'it',LU:'fr',MC:'fr',NL:'nl',NO:'no',PL:'pl',PT:'pt',ES:'es',\n  SE:'sv',CH:'de',GB:'en' };\nconst out = [];\nfor (const item of $input.all()){\n  const j = item.json;\n  const brand   = String(j.brand ?? j.BRAND ?? '').trim();\n  const country = String(j.country ?? j.COUNTRY ?? '').trim();\n  const jobId   = j.job_id ?? j.JOB_ID ?? null;\n  const engine  = String(j.engine ?? j.ENGINE ?? 'google_ai_mode').trim();\n  const kind    = String(j.question_kind ?? j.QUESTION_KIND ?? 'FOOTPRINT_COUNT').trim();\n  const query   = String(j.query ?? j.QUERY ?? '').trim();\n  const region  = String(j.region_code ?? j.REGION_CODE ?? '').trim().toUpperCase();\n  const city    = String(j.search_area ?? j.SEARCH_AREA ?? '').trim();\n  const gl = region ? region.toLowerCase() : null;\n  const hl = HL_BY_REGION[region] || 'en';\n  out.push({ json: {\n    run_id: runId, job_id: jobId, brand, country, engine, question_kind: kind, query,\n    gl, hl,\n    location:  (engine === 'google_ai_mode' && city) ? city : null,\n    maps_type: (engine === 'google_maps') ? 'search' : null,\n    num:       (engine === 'google') ? 10 : null,\n  }});\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "n_http",
+      "name": "SerpApi call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1460,
+        420
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://serpapi.com/search.json",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "engine",
+              "value": "={{ $json.engine }}"
+            },
+            {
+              "name": "q",
+              "value": "={{ $json.query }}"
+            },
+            {
+              "name": "gl",
+              "value": "={{ $json.gl || undefined }}"
+            },
+            {
+              "name": "hl",
+              "value": "={{ $json.hl || undefined }}"
+            },
+            {
+              "name": "location",
+              "value": "={{ $json.location || undefined }}"
+            },
+            {
+              "name": "type",
+              "value": "={{ $json.maps_type || undefined }}"
+            },
+            {
+              "name": "num",
+              "value": "={{ $json.num || undefined }}"
+            },
+            {
+              "name": "no_cache",
+              "value": "false"
+            }
+          ]
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "serpApi",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": true
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1200
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "serpApi": {
+          "id": "REPLACE_ME",
+          "name": "SerpApi account"
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "n_parse",
+      "name": "Parse + confirm + gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ASYNC. Index-paired 1:1 to 'Build request'. For each SerpApi response:\n//  * google_maps      -> keep place_id ONLY (discard all Maps content) [compliance].\n//  * google           -> organic_results: best count candidate + its link (source_url).\n//  * google_ai_mode   -> parse text_blocks + references[]; citation-gated extract.\n// Then CONFIRM every numeric claim by fetching source_url and checking the number is\n// present on the page (verify-or-abstain). Non-numeric product signals are kept only\n// if the answer carried a citation. Nothing numeric lands unless SOURCE_CONFIRMED.\nconst self = this;\nconst NOUNS = [\"coffee shops\",\"coffee shop\",\"locations\",\"location\",\"outlets\",\"outlet\",\n  \"restaurants\",\"restaurant\",\"properties\",\"property\",\"branches\",\"branch\",\"stores\",\"store\",\n  \"hotels\",\"hotel\",\"cafes\",\"cafe\",\"shops\",\"shop\",\"sites\",\"site\",\"bars\",\"bar\",\"kiosks\",\"kiosk\"];\nconst FAMILIES = [\"Tax Free\",\"DCC\",\"Acquiring\",\"Gateway\",\"PMS\",\"Token\",\"Fraud\"];\nconst FAMILY_KEYWORDS = {\n  \"Tax Free\": [\"tax free\",\"tax-free\",\"vat refund\",\"tax refund\",\"duty free\"],\n  \"DCC\": [\"dynamic currency conversion\",\"dcc\"],\n  \"Acquiring\": [\"acquiring\",\"card acceptance\",\"merchant acquir\",\"card present\"],\n  \"Gateway\": [\"payment gateway\",\"online payment\",\"gateway\",\"e-commerce payment\"],\n  \"PMS\": [\"property management system\",\"pms\",\"hotsoft\",\"opera pms\",\"hotel software\"],\n  \"Token\": [\"network token\",\"tokeniz\",\"tokenisation\",\"tokenization\"],\n  \"Fraud\": [\"fraud prevention\",\"fraud screening\",\"chargeback\",\"3d secure\",\"3ds\"],\n};\nconst PROVIDERS = [\"Planet\",\"Global Blue\",\"Innova Tax Free\",\"Premier Tax Free\",\"Adyen\",\"Stripe\",\n  \"Fiserv\",\"Worldpay\",\"Worldline\",\"Nexi\",\"Elavon\",\"Ingenico\",\"Shift4\",\"utu\"];\nconst AFFIRM = [\"offer\",\"offers\",\"offered\",\"use\",\"uses\",\"used\",\"provide\",\"provides\",\"provided\",\n  \"accept\",\"accepts\",\"accepted\",\"support\",\"supports\",\"supported\",\"partner\",\"partnered\",\n  \"powered by\",\"available\",\"via\",\"through\",\"has\",\"have\"];\nfunction esc(s){ return s.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&'); }\nconst COUNT_RE = new RegExp('([0-9][0-9,\\\\. ]{0,9})\\\\s*\\\\+?\\\\s*(?:'+NOUNS.map(esc).join('|')+')\\\\b','ig');\nconst REVENUE_RE = /(?:\\u20ac|EUR|US\\$|\\$|USD|\\u00a3|GBP|CHF)\\s?[0-9][0-9,\\.]*\\s?(?:billion|million|bn|mn|m|k)?/i;\n\nfunction blockText(b){\n  if(!b || typeof b!=='object') return '';\n  const parts=[];\n  if(b.snippet) parts.push(String(b.snippet));\n  for(const it of (b.list||[])){\n    if(it && typeof it==='object'){\n      if(it.title) parts.push(String(it.title));\n      for(const inner of (it.text_blocks||[])) parts.push(blockText(inner));\n      if(it.snippet) parts.push(String(it.snippet));\n    }\n  }\n  return parts.filter(Boolean).join('\\n');\n}\nfunction answerText(p){ return (p.text_blocks||[]).map(blockText).join('\\n').trim(); }\nfunction refList(p){\n  const out=[], seen=new Set();\n  for(const r of (p.references||[])){\n    if(!r || typeof r!=='object') continue;\n    const url = r.link || r.url; if(!url || seen.has(url)) continue;\n    seen.add(url); out.push({ index:r.index??null, url, title:r.title??null, source:r.source??null });\n  }\n  return out;\n}\nfunction sentences(t){ return String(t||'').split(/(?<=[.!?])\\s+|\\n+/).map(s=>s.trim()).filter(Boolean); }\nfunction toInt(raw){ const d=String(raw||'').replace(/[.,\\s]/g,''); return (/^[0-9]+$/.test(d) && d.length<=7 && Number(d)>0) ? parseInt(d,10) : null; }\n\n// Fetch the cited page and confirm the digits appear (verify-or-abstain).\n// HARD-BOUNDED: a Promise.race wall-clock cap guarantees this can never hang an item\n// (a slow/trickling server is abandoned at 9s) — this was the cause of a stuck item.\nconst confirm = async (url, value) => {\n  if(!url || value===null || value===undefined) return false;\n  if(!/^https?:\\/\\//i.test(url)) return false;              // only real http(s) URLs\n  const want = String(value).replace(/[.,\\s]/g,'');\n  const fetchP = self.helpers.httpRequest({ method:'GET', url, timeout:8000, json:false,\n    headers:{ 'user-agent':'Mozilla/5.0' } });\n  const capP = new Promise((_, rej) => setTimeout(() => rej(new Error('confirm_timeout')), 9000));\n  try {\n    const body = await Promise.race([fetchP, capP]);\n    const page = String(body||'').slice(0, 2000000).replace(/[.,\\s]/g,'');\n    return page.includes(want);\n  } catch(e){ return false; }\n};\n\nconst builds = $('Build request').all();\nconst inputs = $input.all();\nconst out = [];\nfor(let idx=0; idx<inputs.length; idx++){\n  const ctx = (builds[idx] && builds[idx].json) ? builds[idx].json : {};\n  const payload = inputs[idx].json || {};\n  const meta = payload.search_metadata || {};\n  const createdAt = meta.created_at || null;\n  const asOf = (createdAt && /^\\d{4}-\\d{2}-\\d{2}/.test(createdAt)) ? createdAt.slice(0,10)\n             : new Date().toISOString().slice(0,10);\n  const engine = ctx.engine || 'google_ai_mode';\n  const flags = [];\n  const signals = [];\n  const places = [];\n  let answerMd = null, answerTxt = null, references = [], resultUrl = null, rawPayload = null;\n\n  function stageSignal(s){ signals.push(Object.assign({\n    brand: ctx.brand ?? null, country: ctx.country ?? null, product_family: null,\n    value_number: null, value_text: null, value_unit: null, source_url: null,\n    citation_title: null, snippet: null, reliability_state: null, confidence: null,\n    signal_key: s.product_family || 'ALL', method: null, as_of_period: asOf, dq_flags: null,\n  }, s)); }\n\n  // ---------- engine branches ----------\n  if(engine === 'google_maps'){\n    const ids = new Set();\n    if(payload.place_results && payload.place_results.place_id) ids.add(payload.place_results.place_id);\n    for(const r of (payload.local_results||[])) if(r && r.place_id) ids.add(r.place_id);\n    for(const r of (payload.place_results||[])) if(r && r.place_id) ids.add(r.place_id);\n    for(const pid of ids) places.push({ brand:ctx.brand??null, country:ctx.country??null,\n      place_id:pid, match_method:'MAPS_TEXT_SEARCH', as_of_period:asOf });\n    references = []; answerTxt = null; answerMd = null;\n    resultUrl = null;                               // do NOT persist Maps URLs/content\n    rawPayload = JSON.stringify({ place_ids:[...ids] });   // place_id ONLY (compliance)\n    if(!ids.size) flags.push('NO_PLACE_ID');\n\n  } else if(engine === 'google'){\n    const org = payload.organic_results || [];\n    const parts = [];\n    for(const r of org){ if(r && (r.snippet||r.title)) parts.push(String(r.title||'')+' — '+String(r.snippet||'')); }\n    answerTxt = parts.join('\\n').slice(0, 20000);\n    references = org.filter(r=>r && r.link).map(r=>({ url:r.link, title:r.title??null, source:r.source??null }));\n    resultUrl = (payload.search_metadata||{}).google_url || null;\n    rawPayload = JSON.stringify({ organic:(org||[]).slice(0,10) }).slice(0,1000000);\n    if(!answerTxt) flags.push('EMPTY_ANSWER');\n    if(!references.length) flags.push('NO_CITATIONS');\n    if(ctx.question_kind === 'FOOTPRINT_COUNT'){\n      let best=null;  // [prefersCountry, value, snippet, url]\n      for(const r of org){\n        const text = String(r.title||'')+' '+String(r.snippet||'');\n        const mentions = !!ctx.country && text.toLowerCase().includes(String(ctx.country).toLowerCase());\n        COUNT_RE.lastIndex=0; let m;\n        while((m=COUNT_RE.exec(text))!==null){\n          const v=toInt(m[1]); if(v===null) continue;\n          const cand=[mentions?1:0, v, text, r.link||null];\n          if(best===null || cand[0]>best[0] || (cand[0]===best[0] && cand[1]>best[1])) best=cand;\n        }\n      }\n      if(best && best[3]) stageSignal({ signal_type:'FOOTPRINT_COUNT', value_number:best[1],\n        value_unit:'locations_candidate', source_url:best[3], snippet:String(best[2]).slice(0,500),\n        method:'ORGANIC_SEARCH', confidence:0.5 });\n    }\n\n  } else {   // google_ai_mode\n    answerTxt = answerText(payload);\n    answerMd = payload.reconstructed_markdown ?? null;\n    references = refList(payload);\n    resultUrl = meta.google_ai_mode_url || null;\n    rawPayload = JSON.stringify(payload).slice(0,1000000);\n    const answer = answerTxt || (answerMd || '');\n    if(!answer) flags.push('EMPTY_ANSWER');\n    if(!references.length) flags.push('NO_CITATIONS');\n    const ref0 = references[0] || null;\n    if(ref0){\n      if(ctx.question_kind === 'FOOTPRINT_COUNT'){\n        let best=null;\n        for(const sent of sentences(answer)){\n          const mentions = !!ctx.country && sent.toLowerCase().includes(String(ctx.country).toLowerCase());\n          COUNT_RE.lastIndex=0; let m;\n          while((m=COUNT_RE.exec(sent))!==null){\n            const v=toInt(m[1]); if(v===null) continue;\n            const cand=[mentions?1:0, v, sent];\n            if(best===null || cand[0]>best[0] || (cand[0]===best[0] && cand[1]>best[1])) best=cand;\n          }\n        }\n        if(best) stageSignal({ signal_type:'FOOTPRINT_COUNT', value_number:best[1],\n          value_unit:'locations_candidate', source_url:ref0.url, citation_title:ref0.title,\n          snippet:String(best[2]).slice(0,500), method:'AI_MODE_SYNTHESIS', confidence:0.4 });\n      } else {\n        for(const fam of FAMILIES){\n          const kws = FAMILY_KEYWORDS[fam] || [];\n          for(const sent of sentences(answer)){\n            const low = sent.toLowerCase();\n            if(kws.some(k=>low.includes(k)) && AFFIRM.some(a=>low.includes(a))){\n              stageSignal({ signal_type:'PRODUCT_PRESENCE', product_family:fam, value_text:sent.slice(0,300),\n                source_url:ref0.url, citation_title:ref0.title, snippet:sent.slice(0,500),\n                method:'AI_MODE_SYNTHESIS', confidence:0.4 });\n              for(const prov of PROVIDERS){ if(low.includes(prov.toLowerCase())){\n                stageSignal({ signal_type:'PRODUCT_PROVIDER', product_family:fam, value_text:prov,\n                  source_url:ref0.url, citation_title:ref0.title, snippet:sent.slice(0,500),\n                  method:'AI_MODE_SYNTHESIS', confidence:0.3 }); break; } }\n              break;\n            }\n          }\n        }\n        const rev = REVENUE_RE.exec(answer);\n        if(rev){\n          const sent = sentences(answer).find(s=>s.includes(rev[0])) || rev[0];\n          stageSignal({ signal_type:'REVENUE_HINT', value_text:rev[0].trim(), value_unit:'currency_text',\n            source_url:ref0.url, citation_title:ref0.title, snippet:String(sent).slice(0,500),\n            method:'AI_MODE_SYNTHESIS', confidence:0.3 });\n        }\n      }\n    }\n  }\n\n  // ---------- citation-confirm / gate ----------\n  const kept = [];\n  for(const s of signals){\n    if(!s.source_url){ continue; }                       // never land a signal without a citation\n    if(s.value_number !== null && s.value_number !== undefined){\n      const ok = await confirm(s.source_url, s.value_number);     // verify-or-abstain\n      s.reliability_state = ok ? 'SOURCE_CONFIRMED' : 'ABSTAINED';\n      if(ok) kept.push(s); else flags.push('ABSTAINED_'+s.signal_type);\n    } else {\n      s.reliability_state = 'CITATION_PRESENT';          // text/provider: gated by citation\n      kept.push(s);\n    }\n  }\n\n  const raw = {\n    job_id: ctx.job_id ?? null, brand: ctx.brand ?? null, country: ctx.country ?? null,\n    engine, question_kind: ctx.question_kind ?? null, query: ctx.query ?? null,\n    answer_markdown: answerMd, answer_text: answerTxt,\n    references_json: JSON.stringify(references), citation_count: references.length,\n    result_url: resultUrl, search_id: meta.id || null,\n    dq_flags: flags.length ? flags.join('|') : null, raw_payload: rawPayload,\n  };\n  out.push({ json: { raw, signals: kept, places } });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "n_rawsql",
+      "name": "Build RAW MERGE",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1860,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Idempotent bulk MERGE into DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.LANDING_SERP_RAW. Reads per-job bundles from 'Parse + confirm + gate'.\nconst target = 'DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.LANDING_SERP_RAW';\nconst runId = $('Set run_id').first().json.run_id;\nconst COLS = [\"run_id\", \"job_id\", \"brand\", \"country\", \"engine\", \"question_kind\", \"query\", \"answer_markdown\", \"answer_text\", \"references_json\", \"citation_count\", \"result_url\", \"search_id\", \"dq_flags\", \"raw_payload\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = $('Parse + confirm + gate').all().map(i=>i.json.raw).filter(r=>r && r.job_id!==null && r.job_id!==undefined);\nif(!rows.length){ return [{ json: { sql: 'SELECT 1 /* no rows */', rows: 0 } }]; }\nconst values = rows.map(r => '('+lit(runId)+', '+COLS.slice(1).map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', ');\nconst src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.run_id=s.run_id AND t.job_id=s.job_id AND t.question_kind=s.question_kind AND t.engine=s.engine `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
+      }
+    },
+    {
+      "id": "n_rawmerge",
+      "name": "MERGE raw",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        2060,
+        420
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake FI (EEA service role)"
+        }
+      }
+    },
+    {
+      "id": "n_sigsql",
+      "name": "Build SIGNAL MERGE",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2260,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Idempotent bulk MERGE into DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.LANDING_SERP_SIGNAL. Reads per-job bundles from 'Parse + confirm + gate'.\nconst target = 'DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.LANDING_SERP_SIGNAL';\nconst runId = $('Set run_id').first().json.run_id;\nconst COLS = [\"run_id\", \"job_id\", \"brand\", \"country\", \"signal_type\", \"product_family\", \"signal_key\", \"value_number\", \"value_text\", \"value_unit\", \"source_url\", \"citation_title\", \"snippet\", \"reliability_state\", \"confidence\", \"method\", \"as_of_period\", \"dq_flags\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = (() => { const r=[]; for(const it of $('Parse + confirm + gate').all()){ for(const s of (it.json.signals||[])){ if(s && s.source_url && (s.reliability_state==='SOURCE_CONFIRMED'||s.reliability_state==='CITATION_PRESENT')){ s.job_id = it.json.raw.job_id; r.push(s); } } } return r; })();\nif(!rows.length){ return [{ json: { sql: 'SELECT 1 /* no rows */', rows: 0 } }]; }\nconst values = rows.map(r => '('+lit(runId)+', '+COLS.slice(1).map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', ');\nconst src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.run_id=s.run_id AND t.job_id=s.job_id AND t.signal_type=s.signal_type AND t.signal_key=s.signal_key `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
+      }
+    },
+    {
+      "id": "n_sigmerge",
+      "name": "MERGE signals",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        2460,
+        420
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake FI (EEA service role)"
+        }
+      }
+    },
+    {
+      "id": "n_placesql",
+      "name": "Build PLACE MERGE",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2660,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Idempotent bulk MERGE into DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.LANDING_PLACE_MATCH. Reads per-job bundles from 'Parse + confirm + gate'.\nconst target = 'DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.LANDING_PLACE_MATCH';\nconst runId = $('Set run_id').first().json.run_id;\nconst COLS = [\"run_id\", \"job_id\", \"brand\", \"country\", \"place_id\", \"match_method\", \"as_of_period\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = (() => { const r=[]; for(const it of $('Parse + confirm + gate').all()){ for(const p of (it.json.places||[])){ if(p && p.place_id){ p.job_id = it.json.raw.job_id; r.push(p); } } } return r; })();\nif(!rows.length){ return [{ json: { sql: 'SELECT 1 /* no rows */', rows: 0 } }]; }\nconst values = rows.map(r => '('+lit(runId)+', '+COLS.slice(1).map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', ');\nconst src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.run_id=s.run_id AND t.job_id=s.job_id AND t.place_id=s.place_id `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
+      }
+    },
+    {
+      "id": "n_placemerge",
+      "name": "MERGE place",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        2860,
+        420
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake FI (EEA service role)"
+        }
+      }
+    },
+    {
+      "id": "n_complete",
+      "name": "Complete run",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        1260,
+        180
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.RESEARCH_RUNS t\nSET t.jobs_processed  = r.jp,\n    t.api_calls       = r.ac,\n    t.signals_landed  = COALESCE(g.sl, 0),\n    t.est_cost_usd    = r.ec,\n    t.ended_at        = CURRENT_TIMESTAMP(),\n    t.status          = 'COMPLETE'\nFROM (\n    SELECT COUNT(DISTINCT job_id) AS jp, COUNT(*) AS ac, COUNT(*) * 0.02 AS ec\n    FROM DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.LANDING_SERP_RAW WHERE run_id = '{{ $('Set run_id').first().json.run_id }}'\n) r\nCROSS JOIN (\n    SELECT COUNT(*) AS sl FROM DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.LANDING_SERP_SIGNAL WHERE run_id = '{{ $('Set run_id').first().json.run_id }}'\n) g\nWHERE t.run_id = '{{ $('Set run_id').first().json.run_id }}'"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake FI (EEA service role)"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "n_done",
+      "name": "Mark jobs DONE",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        1460,
+        180
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.RESEARCH_JOBS\nSET status = 'DONE', run_id = '{{ $('Set run_id').first().json.run_id }}'\nWHERE status = 'APPROVED'"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake FI (EEA service role)"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "n_cortex",
+      "name": "Cortex extract facts",
+      "type": "n8n-nodes-base.snowflake",
+      "typeVersion": 1,
+      "position": [
+        1660,
+        180
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=CALL DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.SP_FI_EXTRACT('{{ $('Set run_id').first().json.run_id }}', 'claude-sonnet-4-5')"
+      },
+      "credentials": {
+        "snowflakeApi": {
+          "id": "REPLACE_ME",
+          "name": "Snowflake FI (EEA service role)"
+        }
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set run_id",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set run_id": {
+      "main": [
+        [
+          {
+            "node": "Get Approved Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Approved Jobs": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Jobs",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Start run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Jobs": {
+      "main": [
+        [
+          {
+            "node": "Complete run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build request": {
+      "main": [
+        [
+          {
+            "node": "SerpApi call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SerpApi call": {
+      "main": [
+        [
+          {
+            "node": "Parse + confirm + gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse + confirm + gate": {
+      "main": [
+        [
+          {
+            "node": "Build RAW MERGE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build RAW MERGE": {
+      "main": [
+        [
+          {
+            "node": "MERGE raw",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MERGE raw": {
+      "main": [
+        [
+          {
+            "node": "Build SIGNAL MERGE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build SIGNAL MERGE": {
+      "main": [
+        [
+          {
+            "node": "MERGE signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MERGE signals": {
+      "main": [
+        [
+          {
+            "node": "Build PLACE MERGE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build PLACE MERGE": {
+      "main": [
+        [
+          {
+            "node": "MERGE place",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MERGE place": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete run": {
+      "main": [
+        [
+          {
+            "node": "Mark jobs DONE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark jobs DONE": {
+      "main": [
+        [
+          {
+            "node": "Cortex extract facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "footprint-intel-limited"
+    }
+  ]
+}

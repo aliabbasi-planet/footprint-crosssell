@@ -7,6 +7,7 @@ and render as an explicit status, never as zero.
 from __future__ import annotations
 
 import io
+import json
 import math
 import re
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -252,6 +253,21 @@ def withhold_figures(text: str | None) -> str:
     if _QUANTITY_WORD_RE.search(text or ""):
         return "Unvalidated quantity-bearing narrative withheld. Use the checked result tables and evidence gates."
     return _FIGURE_RE.sub(FIGURE_WITHHELD, text or "")
+
+
+def parse_json_dict(text: Any) -> dict[str, Any] | None:
+    """Safely parse a JSON object string such as a candidate mart's explainability
+    column. Returns None for a missing value or anything that is not a JSON object,
+    and never raises - the caller falls back to the raw text."""
+    if is_missing(text):
+        return None
+    if isinstance(text, Mapping):
+        return dict(text)
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def apply_filters(

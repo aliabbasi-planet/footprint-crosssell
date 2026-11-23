@@ -58,3 +58,21 @@ footprint_crosssell:
       schema: "{{ env_var('FOOTPRINT_CANDIDATE_SCHEMA', 'CROSSSELL_FOOTPRINT_OPTA') }}"
       threads: 4
       client_session_keep_alive: false
+
+    # Option 1.5 candidate: Option A directories + Google Places (standard API,
+    # Tier B, CANDIDATE / non-sizing). Isolated to its own schema by the same guard.
+    # Run from transform/:  dbt build --target opt15 --profiles-dir .
+    #   Tier A only (clean, Option-A-equivalent build into OPT15):   (default)
+    #   With Places candidates:  --vars '{enabled_source_tiers: [A, B]}'
+    opt15:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT', 'HA17763') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') }}"
+      authenticator: "{{ env_var('SNOWFLAKE_AUTHENTICATOR', 'snowflake') }}"
+      role: "{{ env_var('SNOWFLAKE_ROLE', 'DATA_SCIENTIST') }}"
+      warehouse: "{{ env_var('SNOWFLAKE_WAREHOUSE', 'DATA_SCIENCE') }}"
+      database: "{{ env_var('FOOTPRINT_OPT15_DATABASE', 'DEV_PRESENTATION_AAB') }}"
+      schema: "{{ env_var('FOOTPRINT_OPT15_SCHEMA', 'CROSSSELL_FOOTPRINT_OPT15') }}"
+      threads: 4
+      client_session_keep_alive: false

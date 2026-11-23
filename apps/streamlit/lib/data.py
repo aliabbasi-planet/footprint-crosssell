@@ -253,3 +253,71 @@ def session_bundle(
     bundle = loader()
     state[SESSION_KEY] = (now, bundle)
     return bundle, now
+
+
+# -----------------------------------------------------------------------------
+# Candidate study tracks (Tier B, non-sizing) - surfaced entirely apart from the
+# v2 contract Bundle above and never merged into it. Each track loads on its own;
+# a missing mart (for example in a non-candidate schema) becomes available=False
+# plus a notice, never an app error and never a fabricated figure.
+# -----------------------------------------------------------------------------
+CANDIDATE_TABLES = {
+    "footprint_gap": "MART_LEADGEN_MARKET_GAP_OPT15",
+    "midmarket": "MART_LEADGEN_MIDMARKET_CROSSSELL_OPT15",
+    "ai_mode": "MART_AI_MODE_DISCOVERY_OPT15",
+}
+CANDIDATE_SESSION_KEY = "_footprint_candidate_tracks"
+
+
+@dataclass
+class CandidateTracks:
+    """LEAD_GEN footprint gap, LEAD_GEN mid-market cross-sell and the AI-Mode lane.
+
+    These are Tier-B candidate, non-sizing study layers. available[key] is True when
+    the mart exists (even with zero rows, as the key-gated AI-Mode lane does); a
+    missing mart yields an empty frame, available[key]=False and a notice.
+    """
+    footprint_gap: pd.DataFrame
+    midmarket: pd.DataFrame
+    ai_mode: pd.DataFrame
+    available: dict[str, bool] = field(default_factory=dict)
+    notices: list[str] = field(default_factory=list)
+
+
+def load_candidate_tracks(run_query: Query, db: str, schema: str) -> CandidateTracks:
+    """Read each candidate mart independently; never raise. A read failure (for
+    example the mart is absent in a non-candidate schema) is recorded as unavailable
+    so the dashboard keeps working and the tab explains the state instead of erroring."""
+    location = target(db, schema)
+    frames: dict[str, pd.DataFrame] = {}
+    available: dict[str, bool] = {}
+    notices: list[str] = []
+    for key, table in CANDIDATE_TABLES.items():
+        try:
+            frames[key] = _read(run_query, location, table)
+            available[key] = True
+        except Exception as exc:  # absent or inaccessible mart must not break the app
+            frames[key] = pd.DataFrame()
+            available[key] = False
+            notices.append(f"{table} not available in {location} ({type(exc).__name__}).")
+    return CandidateTracks(
+        frames["footprint_gap"], frames["midmarket"], frames["ai_mode"], available, notices,
+    )
+
+
+def session_tracks(
+    state: MutableMapping[str, Any],
+    loader: Callable[[], CandidateTracks],
+    *,
+    ttl_seconds: int,
+    refresh: bool = False,
+    now: float | None = None,
+) -> CandidateTracks:
+    """Per-session cache for the candidate tracks, mirroring session_bundle."""
+    now = time.time() if now is None else now
+    cached = state.get(CANDIDATE_SESSION_KEY)
+    if not refresh and cached is not None and now - cached[0] < ttl_seconds:
+        return cached[1]
+    tracks = loader()
+    state[CANDIDATE_SESSION_KEY] = (now, tracks)
+    return tracks

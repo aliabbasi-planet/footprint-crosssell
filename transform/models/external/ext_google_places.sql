@@ -1,41 +1,55 @@
-{{ config(materialized='table', enabled=source_tier_enabled('B'), tags=['external', 'parked', 'option_b']) }}
+{{ config(materialized='table', enabled=source_tier_enabled('B'), tags=['external', 'option_b', 'option15']) }}
 
 -- =============================================================================
--- Option B — Google Places API (New).  PARKED.
+-- Option B — Google Places API (New).  OPTION 1.5 (standard-tier, CANDIDATE).
 --
--- This model is DISABLED until `enabled_source_tiers` includes 'B'
--- (config enabled = source_tier_enabled('B')), which should only happen once:
---   1. Legal/Risk have signed off (see docs/aws_external_data_acquisition_legal_risk_report.md)
---   2. The platform team has provisioned a Google Places API key, stored as a
---      Snowflake SECRET and reachable via an EXTERNAL ACCESS INTEGRATION.
+-- Builds ONLY when `enabled_source_tiers` includes 'B' (the opt15 target). Under
+-- Option A / dev / uat / prod (tier 'A' only) this model is DISABLED and the
+-- Places landing table is never touched, so Option A behaviour is unchanged.
 --
--- Activation (no rework elsewhere — int_external_footprint picks it up by tier):
---   * set vars.enabled_source_tiers: ['A', 'B'] in dbt_project.yml
---   * set external_source_registry.enabled = true for opt_b_google_places
---   * implement the body below: call a Places-backed UDF
---     (searchText / nearbySearch) via external access, land geocoded POIs, then
---     aggregate to merchant x country unit counts matching the columns below.
+-- Aggregates the n8n / discover-CLI landing (LANDING_EXT_PLACES) to merchant x
+-- country CANDIDATE location counts, in the int_external_footprint contract. Every
+-- row is Tier B / LICENSED_POI / review_state UNREVIEWED, and the registry row
+-- opt_b_google_places has qualifies_for_sizing = FALSE, so these counts can corroborate
+-- and triage but NEVER feed a qualified/sized figure until the premium tier is
+-- licensed and a human flips review_state.
 --
--- Contract (must match int_external_footprint):
---   merchant, country, country_raw, external_units, value_qualifier, granularity,
---   source_id, source_kind, source_name, source_url, as_of_period, as_of_basis,
---   source_tier, review_state
--- Licensed POI rows are classified LICENSED_POI and still need a publisher
--- policy + human review before they can qualify (macros/footprint_evidence.sql).
+-- Countable = brand resolved, operational, in-country, geocoded, own_store/concession.
 -- =============================================================================
+with landing as (
+    select * from {{ source('places_landing', 'landing_ext_places') }}
+),
+
+countable as (
+    select *
+    from landing
+    where merchant_id is not null
+      and location_kind in ('own_store', 'concession')
+      and (
+          dq_flags is null
+          or (
+              dq_flags not like '%COUNTRY_MISMATCH%'
+              and dq_flags not like '%NO_GEO%'
+              and dq_flags not like '%MATCH_UNRESOLVED%'
+              and dq_flags not like '%NOT_OPERATIONAL%'
+          )
+      )
+)
+
 select
-    cast(null as varchar)        as merchant,
-    cast(null as varchar)        as country,
-    cast(null as varchar)        as country_raw,
-    cast(null as number)         as external_units,
-    cast('AS_PUBLISHED' as varchar) as value_qualifier,
-    cast('location' as varchar)  as granularity,
-    'opt_b_google_places'        as source_id,
-    cast('LICENSED_POI' as varchar) as source_kind,
-    cast('Google Places API (New)' as varchar) as source_name,
-    cast(null as varchar)        as source_url,
-    cast(null as varchar)        as as_of_period,
-    cast('RETRIEVAL_DATE' as varchar) as as_of_basis,
-    cast('B' as varchar)         as source_tier,
-    cast('UNREVIEWED' as varchar) as review_state
-where false
+    merchant_id                                  as merchant,
+    resolved_country                             as country,
+    any_value(requested_country)                 as country_raw,
+    count(distinct place_id)                     as external_units,
+    cast('CANDIDATE_COUNT' as varchar)           as value_qualifier,
+    cast('location' as varchar)                  as granularity,
+    cast('opt_b_google_places' as varchar)       as source_id,
+    cast('LICENSED_POI' as varchar)              as source_kind,
+    cast('Google Places API (New)' as varchar)   as source_name,
+    any_value(source_url)                        as source_url,
+    to_varchar(max(retrieval_timestamp)::date)   as as_of_period,
+    cast('RETRIEVAL_DATE' as varchar)            as as_of_basis,
+    cast('B' as varchar)                         as source_tier,
+    cast('UNREVIEWED' as varchar)                as review_state
+from countable
+group by merchant_id, resolved_country

@@ -25,6 +25,9 @@ unioned as (
     union all
     select {{ contract_columns }}
     from {{ ref('ext_google_places') }}
+    union all
+    select {{ contract_columns }}
+    from {{ ref('ext_google_ai_mode') }}
     {% endif %}
     {% if source_tier_enabled('C') %}
     union all

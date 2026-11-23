@@ -410,5 +410,46 @@ class DataTests(unittest.TestCase):
         self.assertNotIn(data.SESSION_KEY, empty)
 
 
+class CandidateTrackDataTests(unittest.TestCase):
+    """load_candidate_tracks (defensive) and the explainability JSON helper."""
+
+    def _frames(self, include=("MART_LEADGEN_MARKET_GAP_OPT15", "MART_LEADGEN_MIDMARKET_CROSSSELL_OPT15",
+                               "MART_AI_MODE_DISCOVERY_OPT15")):
+        all_frames = {
+            "MART_LEADGEN_MARKET_GAP_OPT15": pd.DataFrame([{"COUNTRY": "X", "UNCOVERED_PLACES": 5}]),
+            "MART_LEADGEN_MIDMARKET_CROSSSELL_OPT15": pd.DataFrame([{"BRAND_KEY": "B", "CROSSSELL_WEDGE": "W"}]),
+            "MART_AI_MODE_DISCOVERY_OPT15": pd.DataFrame([]),
+        }
+        return {name: all_frames[name] for name in include}
+
+    def test_all_present_lowercases_columns_and_marks_available(self):
+        tracks = data.load_candidate_tracks(fake_query(self._frames(), []), "DB", "SCH")
+        self.assertEqual(tracks.available,
+                         {"footprint_gap": True, "midmarket": True, "ai_mode": True})
+        self.assertIn("uncovered_places", tracks.footprint_gap.columns)
+        self.assertTrue(tracks.ai_mode.empty)  # present but key-gated: available, zero rows
+        self.assertEqual(tracks.notices, [])
+
+    def test_missing_mart_is_unavailable_not_an_error(self):
+        frames = self._frames(include=("MART_LEADGEN_MARKET_GAP_OPT15",))
+        tracks = data.load_candidate_tracks(fake_query(frames, []), "DB", "SCH")
+        self.assertTrue(tracks.available["footprint_gap"])
+        self.assertFalse(tracks.available["midmarket"])
+        self.assertFalse(tracks.available["ai_mode"])
+        self.assertTrue(tracks.midmarket.empty)
+        self.assertEqual(len(tracks.notices), 2)
+
+    def test_invalid_identifier_still_rejected(self):
+        with self.assertRaises(data.InvalidTarget):
+            data.load_candidate_tracks(fake_query({}, []), "DB", "S; drop table x")
+
+    def test_parse_json_dict_round_trips_and_is_safe(self):
+        self.assertEqual(m.parse_json_dict('{"a": 1, "b": "x"}'), {"a": 1, "b": "x"})
+        self.assertEqual(m.parse_json_dict({"a": 1}), {"a": 1})
+        self.assertIsNone(m.parse_json_dict(None))
+        self.assertIsNone(m.parse_json_dict("not json"))
+        self.assertIsNone(m.parse_json_dict("[1, 2, 3]"))  # a JSON list is not an object
+
+
 if __name__ == "__main__":
     unittest.main()

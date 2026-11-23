@@ -1,0 +1,47 @@
+version: 2
+
+models:
+  - name: mart_commercial_actions_opt15
+    description: >
+      Option 1.5 unified commercial dataset — one row per economic opportunity
+      (brand x country x motion), CRM-ready, with recommended action, route,
+      evidence and confidence. CANDIDATE / NON-SIZING. Tests auto-disable under
+      Option A (model is tier-B gated).
+    columns:
+      - name: economic_opportunity_id
+        data_tests: [not_null]
+      - name: brand_key
+        data_tests: [not_null]
+      - name: motion
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['FOOTPRINT_EXPANSION', 'NET_NEW_ACQUISITION', 'PRODUCT_CROSS_SELL']
+      - name: relationship_strength
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['SAME_BRAND', 'SAME_OPERATOR', 'SAME_PARENT', 'SAME_FRANCHISEE', 'PLANET_BRAND_PRODUCT_GAP', 'NET_NEW']
+      - name: commercial_action_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['NEW', 'QUALIFIED', 'WITHHELD', 'IN_CRM']
+      - name: route
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['DIRECT_INCUMBENT_AE', 'DIRECT_PRODUCT_ATTACH', 'OPERATOR_LED_WARM', 'GROUP_PORTFOLIO', 'FRANCHISEE_LED_WARM', 'NEW_LOGO_COLD']
+
+  - name: mart_merchant_prioritization_opt15
+    description: >
+      Per-brand rollup + glass-box priority tier (0-100, NOT a probability).
+      CANDIDATE / NON-SIZING. Tier-B gated.
+    columns:
+      - name: brand_key
+        data_tests: [not_null, unique]
+      - name: primary_track
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['ENTERPRISE_FOOTPRINT', 'MID_MARKET', 'NET_NEW_ACQUISITION']

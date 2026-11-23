@@ -1,0 +1,8 @@
+product_family,ccl_revenue_product,sf_match_pattern,note
+Gateway,Processing,%gateway%,Online/gateway processing (CCL revenue PRODUCT='Processing')
+Acquiring,Acquiring,%acqu%,Card-present acquiring
+DCC,DCC,%dcc%,Dynamic currency conversion (biggest CCL revenue line; legacy data_source map missed it)
+Tax Free,Tax Free,%tax%free%,Tax free / VAT refund
+PMS,,%pms%|%hotsoft%|%hotel software%,Property management system; NOT a CCL revenue line so revenue-holdings UNOBSERVED but sales ARE OBSERVED via SF PRODUCT_LINE_C (HotSoft / Hotel Software)
+Token,,%token%,Tokenization / network tokens / PCI proxy; NOT a CCL revenue line and absent from SF today so UNOBSERVED (pattern is future-proof) - surfaces as eligibility-based cross-sell gap
+Fraud,,%fraud%,Fraud prevention / screening; NOT a CCL revenue line and absent from SF today so UNOBSERVED (pattern is future-proof) - surfaces as eligibility-based cross-sell gap

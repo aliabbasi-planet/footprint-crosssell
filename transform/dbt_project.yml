@@ -25,8 +25,8 @@ vars:
   # Candidate isolation: these targets may write ONLY to the allow-listed
   # DATABASE.SCHEMA below (macros/footprint_candidate_guard.sql). dev/uat/prod
   # routing is unchanged.
-  footprint_candidate_targets: ['opta']
-  footprint_candidate_allowlist: ['DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPTA']
+  footprint_candidate_targets: ['opta', 'opt15']
+  footprint_candidate_allowlist: ['DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPTA', 'DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15']
   footprint_contract_version: 'footprint-v2.0'
   footprint_policy_version: 'opta-policy-v1-draft'
   # Pin a published snapshot id for a release run; default 'UNPINNED-<invocation_id>'.

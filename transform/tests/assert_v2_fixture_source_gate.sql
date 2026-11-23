@@ -4,8 +4,9 @@
 -- Guards: compilations are never relabelled primary, unknown or look-alike
 -- publishers require review, a brand domain is primary only for its own
 -- merchant, operator sites are operator-scope only, parked / unregistered
--- sources are ineligible, and a primary publisher filed under the quarantined
--- source_id is sent back for review. Returns one row per mismatch.
+-- sources are ineligible, an enabled candidate POI whose publisher is not yet in
+-- policy needs review (not auto-admissible), and a primary publisher filed under
+-- the quarantined source_id is sent back for review. One row per mismatch.
 with assertions as (
     select * from (values
         ('wiki_declared_primary',   'Burger King / King Foods', 'opt_a_filings',         'BRAND_FILING',            'https://en.wikipedia.org/wiki/Example',               'INADMISSIBLE_MISLABELED'),
@@ -21,7 +22,8 @@ with assertions as (
         ('licensee_site',           'Starbucks',                'opt_a_filings',         'OPERATOR_PUBLISHED',      'https://www.starbucks.com.tr/en/example',             'OPERATOR_SCOPE_ONLY'),
         ('licensee_claims_brand',   'Starbucks',                'opt_a_filings',         'BRAND_PRESS',             'https://www.starbucks.com.tr/en/example',             'REQUIRES_REVIEW'),
         ('multi_issuer_host',       'Burger King / King Foods', 'opt_a_filings',         'BRAND_FILING',            'https://s26.q4cdn.com/1/files/example.pdf',           'REQUIRES_REVIEW'),
-        ('parked_licensed_poi',     'Starbucks',                'opt_b_google_places',   'LICENSED_POI',            'https://places.googleapis.com/v1/example',            'INELIGIBLE_SOURCE'),
+        ('parked_licensed_poi',     'Starbucks',                'opt_c_marketplace_poi', 'LICENSED_POI',            'https://app.snowflake.com/marketplace/safegraph/example', 'INELIGIBLE_SOURCE'),
+        ('enabled_candidate_poi',   'Starbucks',                'opt_b_google_places',   'LICENSED_POI',            'https://places.googleapis.com/v1/example',            'REQUIRES_REVIEW'),
         ('unregistered_source_id',  'Starbucks',                'not_a_registry_source', 'BRAND_PRESS',             'https://investor.starbucks.com/news/example',         'INELIGIBLE_SOURCE'),
         ('primary_under_leads_id',  'Accor',                    'opt_a_secondary_leads', 'BRAND_PRESS',             'https://press.accor.com/example/',                    'REQUIRES_REVIEW'),
         ('missing_kind',            'Accor',                    'opt_a_filings',         null,                      'https://press.accor.com/example/',                    'REQUIRES_REVIEW')

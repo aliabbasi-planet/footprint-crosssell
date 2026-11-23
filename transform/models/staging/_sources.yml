@@ -38,3 +38,104 @@ sources:
         identifier: BASELINE_V0_CCL_CUSTOMER
       - name: baseline_v0_ccl_revenue
         identifier: BASELINE_V0_CCL_REVENUE
+
+  # Option 1.5 only. Google Places (standard API) candidates landed by n8n / the
+  # footprint_opt15 discover CLI. Tier B, non-sizing until human review + licence.
+  # Referenced only by ext_google_places, which builds solely when tier 'B' is
+  # enabled (opt15 target), so Option A / dev / uat / prod never touch it.
+  - name: places_landing
+    database: DEV_PRESENTATION_AAB
+    schema: CROSSSELL_FOOTPRINT_OPT15
+    description: "Option 1.5 Google Places candidate POIs (Tier B, non-sizing)."
+    tables:
+      - name: landing_ext_places
+        identifier: LANDING_EXT_PLACES
+
+  # Option 1.5 only. Enterprise population spine loaded from the confidential
+  # Enterprise_brands.xlsx (git-ignored) by footprint_opt15.enterprise.load_population.
+  # Referenced only by option15 marts (tier 'B' gated), so Option A / dev / uat / prod
+  # never read it. Internal figures are WORKBOOK_CCC_AGG reference, non-sizing.
+  - name: enterprise
+    database: DEV_PRESENTATION_AAB
+    schema: CROSSSELL_FOOTPRINT_OPT15
+    description: "Option 1.5 Enterprise population (brand grain) from Enterprise_brands.xlsx."
+    tables:
+      - name: enterprise_population
+        identifier: ENTERPRISE_POPULATION
+        description: "Cleaned brand-grain population: enterprise flag, AE owner, internal served count + CCC revenue (reference), coverage_status."
+
+  # Option 1.5 only. Lead-gen enrichment structured by footprint_opt15.enrichment
+  # (Gemini grounded + optional Apollo contacts). Tier B, CANDIDATE / NON-SIZING:
+  # feeds the mid-market track only. Referenced solely by int_lead_enrichment_opt15
+  # (tier 'B' gated), so Option A / dev / uat / prod never read it.
+  - name: lead_enrichment
+    database: DEV_PRESENTATION_AAB
+    schema: CROSSSELL_FOOTPRINT_OPT15
+    description: "Option 1.5 lead-gen enrichment (typed firmographics/contacts with per-field provenance; non-sizing)."
+    tables:
+      - name: lead_enrichment
+        identifier: LEAD_ENRICHMENT
+        description: "Structured firmographics (+ verified contacts in fields_json). Revenue/store-count are LEAD HINTS, never sizing."
+      - name: landing_apollo_raw
+        identifier: LANDING_APOLLO_RAW
+        description: "Raw Apollo payloads per brand x run (org/people/match). Tier B / non-sizing; contact PII under lawful basis only."
+
+  # Option 1.5 only. Dated FX reference rates (ECB via Frankfurter) for auditable
+  # USD->EUR conversion of the Apollo revenue lead hint. Referenced only by option15
+  # models (tier 'B' gated), so Option A / dev / uat / prod never read it.
+  - name: fx
+    database: DEV_PRESENTATION_AAB
+    schema: CROSSSELL_FOOTPRINT_OPT15
+    description: "Option 1.5 dated FX reference rates (non-sizing; revenue-hint conversion)."
+    tables:
+      - name: fx_rates
+        identifier: FX_RATES
+        description: "1 base_ccy = <rate> quote_ccy on rate_date; carries source_url + rate_date for provenance."
+
+  # Option 1.5 only. AI ICP-lookalike scores (Cortex AI_SIMILARITY vs the known ICP),
+  # landed by `footprint_opt15 lookalike`. Tier B, CANDIDATE / NON-SIZING: a net-new
+  # prioritization signal only. Referenced solely by int_icp_lookalike_opt15 (tier 'B').
+  - name: icp_lookalike
+    database: DEV_PRESENTATION_AAB
+    schema: CROSSSELL_FOOTPRINT_OPT15
+    description: "Option 1.5 AI ICP-lookalike scores (non-sizing; net-new prioritization signal)."
+    tables:
+      - name: landing_icp_lookalike
+        identifier: LANDING_ICP_LOOKALIKE
+        description: "Max AI_SIMILARITY of each net-new brand to the known ICP set."
+
+  # Option 1.5 only. Frozen snapshot of the sister team's SerpAPI lead-gen engine
+  # (AI_WORKSPACE.LEAD_GEN: Google search + AI ICP scoring + Apollo), copied into our
+  # OPT15 schema (PII stripped to a has_contact boolean) so the candidate build reads a
+  # FROZEN input, never the live cross-team table. Tier B, CANDIDATE / NON-SIZING:
+  # revenue + store counts are AI/third-party HINTS. Referenced only by option15 models.
+  - name: serpapi_landing
+    database: DEV_PRESENTATION_AAB
+    schema: CROSSSELL_FOOTPRINT_OPT15
+    description: "Option 1.5 frozen SerpAPI net-new/mid-market prospect snapshot (Tier B, non-sizing)."
+    tables:
+      - name: landing_serpapi
+        identifier: LANDING_SERPAPI
+        description: "Campaign-sourced prospects: location, ICP score/rationale, revenue/store HINTS, is_client, has_contact."
+
+  # Option 1.5 only. Merchant-seeded Google AI Mode answers (SerpApi google_ai_mode),
+  # landed by `footprint_opt15 ai-mode`. Seeded per merchant x country from
+  # FOOTPRINT_DISCOVERY_JOBS. Tier B / AI_SYNTHESIS / UNREVIEWED / non-sizing: footprint
+  # counts corroborate + extend coverage (REQUIRES_REVIEW, never sizing); product/provider
+  # answers feed the eligibility-gated cross-sell. Every signal carries its citation
+  # (source_url). Referenced only by option15 models (tier 'B' gated), so Option A /
+  # dev / uat / prod never read it.
+  - name: ai_mode_landing
+    database: DEV_PRESENTATION_AAB
+    schema: CROSSSELL_FOOTPRINT_OPT15
+    description: "Option 1.5 Google AI Mode discovery (Tier B, AI_SYNTHESIS, non-sizing, citation-gated)."
+    tables:
+      - name: landing_ai_mode_signal
+        identifier: LANDING_AI_MODE_SIGNAL
+        description: "Citation-gated typed signals: FOOTPRINT_COUNT / PRODUCT_PRESENCE / PRODUCT_PROVIDER / REVENUE_HINT. source_url mandatory."
+      - name: landing_ai_mode_raw
+        identifier: LANDING_AI_MODE_RAW
+        description: "Raw AI Mode answers + references[] citations per run x job x question (audit trail)."
+      - name: landing_ai_mode_fact
+        identifier: LANDING_AI_MODE_FACT
+        description: "Grained, citation-gated Cortex-extracted facts (GLOBAL/REGION/COUNTRY/CITY; footprint/product/provider/revenue/domain/operating_model). source_url resolved from the answer references[]. Tier B / non-sizing."

@@ -207,6 +207,75 @@ def legacy_marts():
     return {name: pd.DataFrame(rows).rename(columns=str.upper) for name, rows in frames.items()}
 
 
+def candidate_marts(ai_rows=None):
+    """Synthetic Tier-B candidate marts (LEAD_GEN footprint gap, LEAD_GEN mid-market
+    cross-sell, AI-Mode lane). ai_rows=None keeps the AI-Mode lane empty - the current
+    key-gated state. Not research data; synthetic fixtures only."""
+    footprint_gap = [
+        {"country": "Test Country West", "vertical": "Retail", "surveyed_places": 100,
+         "surveyed_brands": 90, "uncovered_places": 70, "uncovered_brands": 65,
+         "existing_client_places": 10, "review_client_places": 20, "icp_qualified_uncovered": 30,
+         "reachable_uncovered": 15, "taxfree_signal_places": 25, "payments_signal_places": 12,
+         "competitor_provider_places": 3, "revenue_hint_places": 5, "surveyed_penetration_pct": 10.0,
+         "market_gap_basis": "Synthetic count-based market gap (non-sizing).",
+         "source_id": "opt_b_serpapi_leadgen", "source_kind": "THIRD_PARTY_COMPILATION",
+         "source_name": "SerpAPI (Google) + AI ICP via AI_WORKSPACE.LEAD_GEN", "source_tier": "B",
+         "review_state": "UNREVIEWED", "qualifies_for_sizing": False, "qualification_status": "WITHHELD",
+         "explainability": '{"country":"Test Country West","uncovered_places":70}'},
+        {"country": "Test Country East", "vertical": "Hospitality", "surveyed_places": 40,
+         "surveyed_brands": 38, "uncovered_places": 30, "uncovered_brands": 28,
+         "existing_client_places": 4, "review_client_places": 6, "icp_qualified_uncovered": 12,
+         "reachable_uncovered": 7, "taxfree_signal_places": 2, "payments_signal_places": 9,
+         "competitor_provider_places": 1, "revenue_hint_places": 2, "surveyed_penetration_pct": 25.0,
+         "market_gap_basis": "Synthetic count-based market gap (non-sizing).",
+         "source_id": "opt_b_serpapi_leadgen", "source_kind": "THIRD_PARTY_COMPILATION",
+         "source_name": "SerpAPI (Google) + AI ICP via AI_WORKSPACE.LEAD_GEN", "source_tier": "B",
+         "review_state": "UNREVIEWED", "qualifies_for_sizing": False, "qualification_status": "WITHHELD",
+         "explainability": '{"country":"Test Country East","uncovered_places":30}'},
+    ]
+    midmarket = [
+        {"brand_key": "BRAND A", "prospect_name": "Brand A", "country": "Test Country West",
+         "vertical": "Retail", "product_family": "Tax Free", "eligibility_rationale": "Synthetic",
+         "net_new_status": "CONFIRMED_NET_NEW", "motion": "NET_NEW_ACQUIRE_WITH_PRODUCT",
+         "icp_score": 81, "icp_band": "HIGH", "crosssell_wedge": "DISPLACE_COMPETITOR_PROVIDER",
+         "competitor_provider": "Global Blue", "taxfree_signal": True, "payments_signal": False,
+         "remit_scope": None, "revenue_hint": None, "revenue_basis": "AI_THIRD_PARTY_HINT_NON_SIZING",
+         "has_contact": True, "surveyed_places": 1, "rationale_snippet": "on Global Blue",
+         "source_id": "opt_b_serpapi_leadgen", "source_kind": "THIRD_PARTY_COMPILATION",
+         "source_name": "SerpAPI (Google) + AI ICP via AI_WORKSPACE.LEAD_GEN", "source_tier": "B",
+         "review_state": "UNREVIEWED", "qualifies_for_sizing": False,
+         "explainability": '{"brand":"Brand A","competitor_provider":"Global Blue"}'},
+        {"brand_key": "BRAND B", "prospect_name": "Brand B", "country": "Test Country East",
+         "vertical": "Hospitality", "product_family": "PMS", "eligibility_rationale": "Synthetic",
+         "net_new_status": "CONFIRMED_NET_NEW", "motion": "NET_NEW_ACQUIRE_WITH_PRODUCT",
+         "icp_score": 70, "icp_band": "MEDIUM", "crosssell_wedge": "ELIGIBLE_NO_SIGNAL",
+         "competitor_provider": None, "taxfree_signal": False, "payments_signal": False,
+         "remit_scope": None, "revenue_hint": None, "revenue_basis": "AI_THIRD_PARTY_HINT_NON_SIZING",
+         "has_contact": False, "surveyed_places": 1, "rationale_snippet": None,
+         "source_id": "opt_b_serpapi_leadgen", "source_kind": "THIRD_PARTY_COMPILATION",
+         "source_name": "SerpAPI (Google) + AI ICP via AI_WORKSPACE.LEAD_GEN", "source_tier": "B",
+         "review_state": "UNREVIEWED", "qualifies_for_sizing": False,
+         "explainability": '{"brand":"Brand B"}'},
+        {"brand_key": "BRAND C", "prospect_name": "Brand C", "country": "Test Country West",
+         "vertical": "Retail", "product_family": "DCC", "eligibility_rationale": "Synthetic",
+         "net_new_status": "ALREADY_A_PLANET_CLIENT", "motion": "EXISTING_CLIENT_CROSS_SELL",
+         "icp_score": 88, "icp_band": "HIGH", "crosssell_wedge": "CONFIRM_PAYMENTS_SIGNAL",
+         "competitor_provider": None, "taxfree_signal": False, "payments_signal": True,
+         "remit_scope": None, "revenue_hint": None, "revenue_basis": "AI_THIRD_PARTY_HINT_NON_SIZING",
+         "has_contact": True, "surveyed_places": 1, "rationale_snippet": "accepts cards",
+         "source_id": "opt_b_serpapi_leadgen", "source_kind": "THIRD_PARTY_COMPILATION",
+         "source_name": "SerpAPI (Google) + AI ICP via AI_WORKSPACE.LEAD_GEN", "source_tier": "B",
+         "review_state": "UNREVIEWED", "qualifies_for_sizing": False,
+         "explainability": '{"brand":"Brand C","payments_signal":true}'},
+    ]
+    frames = {
+        "MART_LEADGEN_MARKET_GAP_OPT15": footprint_gap,
+        "MART_LEADGEN_MIDMARKET_CROSSSELL_OPT15": midmarket,
+        "MART_AI_MODE_DISCOVERY_OPT15": ai_rows or [],
+    }
+    return {name: pd.DataFrame(rows).rename(columns=str.upper) for name, rows in frames.items()}
+
+
 def synthetic_card(rows, scope_status=None, details=()):
     return agent_client.ResultCard(
         tool_name="synthetic_sql", tool_type="system_execute_sql", query_id="01-synthetic-query",
@@ -304,13 +373,13 @@ class V2DashboardTests(DashboardTestCase):
     def test_renders_all_nine_merchants_without_credentials(self):
         self.run_app()
         self.assertFalse(self.app.error)
-        self.assertEqual(len(self.app.tabs), 5)
+        self.assertEqual(len(self.app.tabs), 8)
         self.assertEqual(self.metric("Merchants in view"), "9")
         self.assertEqual(len(self.frame_with("Payment points (source UIDs, not stores)")), 9)
         self.assertEqual(len(self.app.get("download_button")), 4)
         self.connection.assert_called_with("snowflake")
         self.assertEqual(self.executed[0], "select * from TEST_DB.TEST_SCHEMA.MART_RUN_CONTEXT")
-        self.assertEqual(len(self.executed), 5)
+        self.assertEqual(len(self.executed), 8)
 
     def test_nothing_qualified_shows_no_supported_total_not_zero(self):
         self.run_app()
@@ -367,10 +436,10 @@ class V2DashboardTests(DashboardTestCase):
     def test_reruns_use_session_cache_and_refresh_reloads(self):
         self.run_app()
         self.select("Merchant", ["Test Merchant 1"])
-        self.assertEqual(len(self.executed), 5)
+        self.assertEqual(len(self.executed), 8)
         self.app.button(key="refresh_data").click()
         self.run_app()
-        self.assertEqual(len(self.executed), 10)
+        self.assertEqual(len(self.executed), 16)
 
     def test_reset_filters_and_clear_chat_are_separate(self):
         self.run_app()
@@ -384,7 +453,7 @@ class V2DashboardTests(DashboardTestCase):
         self.run_app()
         self.assertEqual(self.app.multiselect(key="flt_merchant").value, [])
         self.assertEqual(self.metric("Merchants in view"), "9")
-        self.assertEqual(len(self.executed), 5)
+        self.assertEqual(len(self.executed), 8)
 
     def test_missing_marts_show_generic_error_without_raw_detail(self):
         self.marts = {}
@@ -435,6 +504,14 @@ class V2DashboardTests(DashboardTestCase):
         self.assertTrue(any("Observed figures only" in text for text in self.values("text")))
         # The insights mart is downloadable alongside the other three.
         self.assertEqual(len(self.app.get("download_button")), 4)
+
+    def test_candidate_tabs_unavailable_in_non_candidate_schema(self):
+        self.run_app()
+        infos = self.values("info")
+        self.assertEqual(sum("populates only in the OPT15 candidate schema" in text for text in infos), 3)
+        # No candidate figure is fabricated when the marts are absent.
+        self.assertNotIn("Uncovered (net-new)", [metric.label for metric in self.app.metric])
+        self.assertFalse(any("AI vs Option A" in table.value.columns for table in self.app.dataframe))
 
 
 class LegacyFallbackTests(DashboardTestCase):
@@ -556,6 +633,53 @@ class ChatTests(DashboardTestCase):
         self.assertTrue(any("scope does not match" in text for text in texts))
         self.assertTrue(any("ANNUAL_RUN_RATE_VALUE_EUR" in table.value.columns for table in self.app.dataframe))
         self.assertTrue(any("UNVERIFIED_EVIDENCE" in text for text in self.values("info")))
+
+
+class CandidateTrackTests(DashboardTestCase):
+    """The Tier-B, non-sizing LEAD_GEN / AI-Mode tabs, with the candidate marts present."""
+
+    def setUp(self):
+        super().setUp()
+        self.marts = {**v2_marts(), **candidate_marts()}
+
+    def test_footprint_gap_shows_counts_and_non_sizing(self):
+        self.run_app()
+        self.assertEqual(len(self.app.tabs), 8)
+        # Totals are counts summed across the two synthetic cells: uncovered 70+30=100.
+        self.assertEqual(self.metric("Surveyed places"), "140")
+        self.assertEqual(self.metric("Uncovered (net-new)"), "100")
+        self.assertEqual(self.metric("ICP-qualified uncovered"), "42")
+        table = self.frame_with("Uncovered (net-new)")
+        self.assertEqual(set(table["Sizing"]), {"WITHHELD"})
+        self.assertTrue(any("non-sizing" in text for text in self.values("warning")))
+        # Counts only - no euro sizing is introduced on this tab.
+        self.assertNotIn("\u20ac", "".join(str(v) for v in table.to_numpy().ravel()))
+
+    def test_midmarket_wedge_motion_and_displacement_leads(self):
+        self.run_app()
+        self.assertEqual(self.metric("Rows in view"), "3")
+        self.assertEqual(self.metric("Signalled rows"), "2")
+        self.assertEqual(self.metric("Competitor-displacement leads"), "1")
+        leads = self.frame_with("Competitor")
+        self.assertIn("Global Blue", set(leads["Competitor"]))
+        detail = self.frame_with("Revenue basis")
+        self.assertEqual(set(detail["Sizing"]), {"non-sizing (WITHHELD)"})
+
+    def test_ai_mode_empty_shows_gated_panel_without_figures(self):
+        self.run_app()
+        infos = self.values("info")
+        self.assertTrue(any("Built but not yet run" in text for text in infos))
+        self.assertTrue(any("SERPAPI key" in text for text in infos))
+        # No AI-Mode dataframe is rendered while the lane is empty.
+        self.assertFalse(any("AI vs Option A" in table.value.columns for table in self.app.dataframe))
+
+    def test_candidate_load_adds_three_reads_and_caches(self):
+        self.run_app()
+        # Five v2 reads plus three candidate reads.
+        self.assertEqual(len(self.executed), 8)
+        self.assertIn("select * from TEST_DB.TEST_SCHEMA.MART_LEADGEN_MARKET_GAP_OPT15", self.executed)
+        self.select("Merchant", ["Test Merchant 1"])
+        self.assertEqual(len(self.executed), 8)  # cached rerun, no extra reads
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 target/
 dbt_packages/
 logs/
+*.log
 .venv/
 venv/
 __pycache__/
@@ -40,3 +41,7 @@ secrets.*
 # Internal docs — kept local only, never pushed (public repo)
 docs/
 external-docs/
+external_docs/
+# Confidential source workbooks / CRM extracts must never be committed
+*.xlsx
+*.xls

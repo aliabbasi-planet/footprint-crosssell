@@ -18,8 +18,14 @@ REQUIRED_MARTS = {
 }
 
 
-def validate_manifest(manifest: dict) -> list[str]:
-    """Inspect parsed relations, hooks and frozen inputs, not model-generated prose."""
+def validate_manifest(manifest: dict, destination=DESTINATION, frozen_destination=None) -> list[str]:
+    """Inspect parsed relations, hooks and frozen inputs, not model-generated prose.
+
+    destination: where models/seeds/snapshots must write (default OPTA). The opt15
+      build passes CROSSSELL_FOOTPRINT_OPT15. frozen_destination: where the frozen
+      baseline clones live - always OPTA, for every candidate build.
+    """
+    frozen_destination = frozen_destination or DESTINATION
     errors: list[str] = []
     nodes = manifest.get("nodes")
     if not isinstance(nodes, dict) or not nodes:
@@ -36,7 +42,7 @@ def validate_manifest(manifest: dict) -> list[str]:
         if kind in RELATION_TYPES:
             relation_names.add(node.get("name"))
             location = tuple(str(node.get(key) or "").upper() for key in ("database", "schema"))
-            if location != DESTINATION:
+            if location != destination:
                 errors.append(f"Off-target relation: {unique_id} -> {'.'.join(location)}")
             if config.get("grants"):
                 errors.append(f"Grant side effect: {unique_id}")
@@ -58,7 +64,7 @@ def validate_manifest(manifest: dict) -> list[str]:
             continue
         source = matches[0]
         location = tuple(str(source.get(key) or "").upper() for key in ("database", "schema"))
-        if location != DESTINATION or str(source.get("identifier") or "").upper() != identifier:
+        if location != frozen_destination or str(source.get("identifier") or "").upper() != identifier:
             errors.append(f"Mutable or unexpected candidate input: {name}")
     for model, source in (("stg_ccl_customer", "baseline_v0_ccl_customer"),
                           ("stg_ccl_revenue", "baseline_v0_ccl_revenue")):
@@ -72,10 +78,19 @@ def validate_manifest(manifest: dict) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
+    parser.add_argument(
+        "--destination",
+        default="DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPTA",
+        help="DB.SCHEMA every relation must write to (opt15 build: DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15)",
+    )
     args = parser.parse_args()
+    parts = tuple(args.destination.upper().split("."))
+    if len(parts) != 2:
+        print("Destination must be DB.SCHEMA")
+        return 1
     try:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        errors = validate_manifest(manifest)
+        errors = validate_manifest(manifest, destination=parts)
     except (OSError, ValueError, AttributeError, TypeError) as error:
         print(f"Candidate manifest invalid: {type(error).__name__}")
         return 1

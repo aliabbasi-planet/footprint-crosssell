@@ -1,0 +1,101 @@
+version: 2
+
+models:
+  - name: stg_ai_mode_signals_opt15
+    description: >
+      Normalized, citation-gated Google AI Mode signals (SerpApi google_ai_mode),
+      merchant-seeded from FOOTPRINT_DISCOVERY_JOBS. Tier B / AI_SYNTHESIS /
+      UNREVIEWED / non-sizing. Every signal carries source_url. Tests auto-disable
+      under Option A (model is tier-B gated).
+    columns:
+      - name: source_url
+        data_tests: [not_null]
+      - name: signal_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['FOOTPRINT_COUNT', 'PRODUCT_PRESENCE', 'PRODUCT_PROVIDER', 'REVENUE_HINT', 'HQ_HINT']
+      - name: source_tier
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['B']
+      - name: qualifies_for_sizing
+        data_tests: [not_null]
+
+  - name: int_ai_crosssell_signal_opt15
+    description: >
+      Eligibility-gated cross-sell: eligible-but-unused product gaps annotated with
+      Google AI Mode presence/provider wedges. CANDIDATE / NON-SIZING.
+    columns:
+      - name: product_family
+        data_tests: [not_null]
+      - name: crosssell_wedge
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['DISPLACE_COMPETITOR_PROVIDER', 'ALREADY_PLANET_ELSEWHERE', 'CONFIRM_PRODUCT_USAGE', 'NO_AI_SIGNAL_ELIGIBLE_GAP']
+      - name: qualifies_for_sizing
+        data_tests: [not_null]
+
+  - name: mart_ai_mode_discovery_opt15
+    description: >
+      The "uncovered market for our merchants, from Google AI Mode" deliverable: per
+      merchant x country AI site count minus Planet-served, annotated vs Option A, with
+      cross-sell wedges and a revenue HINT. CANDIDATE / NON-SIZING; qualification WITHHELD.
+    columns:
+      - name: merchant
+        data_tests: [not_null]
+      - name: country
+        data_tests: [not_null]
+      - name: ai_vs_option_a
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['OPTION_A_PRESENT_AI_SUPERSEDED', 'OPTION_A_SILENT_AI_EXTENDS_COVERAGE']
+      - name: qualification_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['WITHHELD']
+      - name: qualifies_for_sizing
+        data_tests: [not_null]
+
+  - name: stg_ai_mode_facts_opt15
+    description: >
+      Grained, citation-gated Cortex-extracted AI Mode facts (GLOBAL/REGION/COUNTRY/CITY).
+      Produced at ingestion by SP_AI_MODE_EXTRACT over LANDING_AI_MODE_RAW. Tier B /
+      AI_SYNTHESIS / UNREVIEWED / non-sizing; source_url resolved from the answer references[].
+    columns:
+      - name: source_url
+        data_tests: [not_null]
+      - name: fact_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['FOOTPRINT_COUNT', 'PRODUCT_PRESENCE', 'PRODUCT_PROVIDER', 'REVENUE', 'DOMAIN', 'OPERATING_MODEL']
+      - name: geo_grain
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['GLOBAL', 'REGION', 'COUNTRY', 'CITY']
+      - name: qualifies_for_sizing
+        data_tests: [not_null]
+
+  - name: mart_ai_mode_fact_opt15
+    description: >
+      The grained Google AI Mode "complete table": one row per merchant x (geo_grain,
+      geo_name) x fact_type, with value, provider/currency, the citation (source_url +
+      snippet) and an explainability object. CANDIDATE / NON-SIZING; qualification WITHHELD.
+    columns:
+      - name: merchant
+        data_tests: [not_null]
+      - name: source_url
+        data_tests: [not_null]
+      - name: qualification_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['WITHHELD']
+      - name: qualifies_for_sizing
+        data_tests: [not_null]

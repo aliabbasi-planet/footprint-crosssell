@@ -1,0 +1,11 @@
+definition_version: 2
+entities:
+  benchmark_intelligence:
+    type: streamlit
+    identifier:
+      name: BENCHMARK_INTELLIGENCE_DASHBOARD
+    title: "Benchmark Intelligence — 20 Brands"
+    query_warehouse: DATA_SCIENCE
+    main_file: app.py
+    pages_dir: none
+    stage: dev_presentation_aab.crosssell_footprint_opt15.stg_streamlit

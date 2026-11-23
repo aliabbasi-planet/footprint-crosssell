@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "footprint-opt15"
+version = "0.1.0"
+description = "Option 1.5 footprint-intelligence toolkit: enterprise-seeded Google Places (standard API) discovery, brand resolution, DQ validation, and penetration/gap/SAM analytics for Planet."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+# Only needed for the Snowflake load/read helpers (io.snowflake_io) and the
+# discover CLI. Core logic (resolution/validation/analytics) is pure stdlib.
+snowflake = ["snowflake-connector-python>=3.6"]
+
+[project.scripts]
+footprint-opt15 = "footprint_opt15.cli:main"
+footprint-intel = "footprint_intel.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["footprint_opt15*", "footprint_intel*"]

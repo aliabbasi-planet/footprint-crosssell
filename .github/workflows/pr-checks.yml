@@ -2,11 +2,13 @@ name: pr-checks
 
 on:
   push:
-    branches: [optionA]
+    branches: [optionA, option1.5]
     paths:
       - 'transform/**'
       - 'apps/**'
       - 'agent/**'
+      - 'src/**'
+      - 'pyproject.toml'
       - 'eval/**'
       - 'sql/**'
       - 'cortex_project/**'
@@ -15,11 +17,13 @@ on:
       - '.github/scripts/**'
       - 'README.md'
   pull_request:
-    branches: [main, optionA]
+    branches: [main, optionA, option1.5]
     paths:
       - 'transform/**'
       - 'apps/**'
       - 'agent/**'
+      - 'src/**'
+      - 'pyproject.toml'
       - 'eval/**'
       - 'sql/**'
       - 'cortex_project/**'
@@ -86,6 +90,13 @@ jobs:
           assert 'isolat' in output.lower() or 'allow-list' in output.lower(), output
           print('Shared-schema candidate rejected even with an empty candidate-targets variable')
           PY
+      - name: Parse Option 1.5 candidate (Tier A+B, no SQL execution)
+        run: |
+          dbt parse --project-dir transform --profiles-dir transform --target opt15 \
+            --vars '{enabled_source_tiers: [A, B]}' --target-path target/opt15 \
+            --no-version-check --no-send-anonymous-usage-stats
+      - name: Assert Option 1.5 isolated writes (OPT15 schema)
+        run: python .github/scripts/check_candidate_manifest.py transform/target/opt15/manifest.json --destination DEV_PRESENTATION_AAB.CROSSSELL_FOOTPRINT_OPT15
 
   # ---------------------------------------------------------------------------
   # dbt: validate the project compiles against the warehouse catalog + lint SQL.
@@ -164,10 +175,12 @@ jobs:
         run: python -m unittest discover -s apps/streamlit/tests -p 'test_*.py' -v
       - name: Candidate release guard tests (synthetic manifests)
         run: python -m unittest discover -s .github/scripts/tests -p 'test_*.py' -v
+      - name: Option 1.5 toolkit unit tests (pure logic)
+        run: PYTHONPATH=src python -m unittest discover -s src/footprint_opt15/tests -p 'test_*.py' -v
       - name: ruff (pyflakes + syntax errors)
-        run: ruff check --select F,E9 apps agent eval .github/scripts
+        run: ruff check --select F,E9 apps agent eval .github/scripts src
       - name: py_compile
-        run: python -m compileall -q apps/streamlit/streamlit_app.py apps/streamlit/lib agent/option_a_discovery eval
+        run: python -m compileall -q apps/streamlit/streamlit_app.py apps/streamlit/lib agent/option_a_discovery eval src
 
   # ---------------------------------------------------------------------------
   # Public install guides must stay present; internal documents stay local-only.

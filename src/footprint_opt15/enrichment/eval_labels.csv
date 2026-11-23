@@ -1,0 +1,9 @@
+brand_key,field,expected
+STARBUCKS,legal_name,Starbucks
+STARBUCKS,hq_country,UNITED STATES
+STARBUCKS,hq_city,Seattle
+ACCOR,hq_country,FRANCE
+ACCOR,legal_name,Accor
+INDITEX,hq_country,SPAIN
+MCDONALDS,hq_country,UNITED STATES
+MCDONALDS,operating_model,FRANCHISE
