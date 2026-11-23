@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "footprint-opt15"
+name = "footprint-intel"
 version = "0.1.0"
-description = "Option 1.5 footprint-intelligence toolkit: enterprise-seeded Google Places (standard API) discovery, brand resolution, DQ validation, and penetration/gap/SAM analytics for Planet."
+description = "Planet Footprint Intelligence: self-contained cross-sell gap analysis for 25 enterprise brands x 21 Western-European markets (internal CCL backbone + multi-agent external evidence). No optionA/opt15 dependency."
 requires-python = ">=3.11"
 dependencies = []
 
@@ -15,9 +15,8 @@ dependencies = []
 snowflake = ["snowflake-connector-python>=3.6"]
 
 [project.scripts]
-footprint-opt15 = "footprint_opt15.cli:main"
 footprint-intel = "footprint_intel.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["footprint_opt15*", "footprint_intel*"]
+include = ["footprint_intel*"]
