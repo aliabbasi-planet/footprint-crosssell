@@ -41,9 +41,13 @@ def ensure_cert(signer_name: str = DEFAULT_SIGNER) -> dict:
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-    CERT_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        CERT_DIR.mkdir(parents=True, exist_ok=True)
+        cache_writable = True
+    except OSError:
+        cache_writable = False  # read-only FS (e.g. Streamlit in Snowflake) -> in-memory cert
 
-    if KEY_PEM.exists() and CRT_PEM.exists():
+    if cache_writable and KEY_PEM.exists() and CRT_PEM.exists():
         key = serialization.load_pem_private_key(KEY_PEM.read_bytes(), password=None)
         cert = x509.load_pem_x509_certificate(CRT_PEM.read_bytes())
     else:
@@ -71,14 +75,15 @@ def ensure_cert(signer_name: str = DEFAULT_SIGNER) -> dict:
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CODE_SIGNING]), critical=False)
             .sign(key, hashes.SHA256())
         )
-        KEY_PEM.write_bytes(key.private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption()))
-        CRT_PEM.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-        try:
-            os.chmod(KEY_PEM, 0o600)
-        except OSError:
-            pass
+        if cache_writable:
+            try:
+                KEY_PEM.write_bytes(key.private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                    serialization.NoEncryption()))
+                CRT_PEM.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+                os.chmod(KEY_PEM, 0o600)
+            except OSError:
+                pass  # cert is still returned in-memory below
 
     cert_der = cert.public_bytes(serialization.Encoding.DER)
     key_der = key.private_bytes(serialization.Encoding.DER,

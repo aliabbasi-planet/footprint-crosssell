@@ -98,3 +98,21 @@ CREATE TABLE IF NOT EXISTS DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.RESEARCH_RUNS (
     ended_at       TIMESTAMP_NTZ,
     CONSTRAINT pk_research_runs PRIMARY KEY (run_id)
 );
+
+-- Dual-lane research + escalation state. Added by ALTER, never by editing the CREATE
+-- DDL above: those tables are IF NOT EXISTS, so a DDL edit is a no-op where they exist.
+-- source_lane = PRIMARY | CORROBORATING (a different engine than PRIMARY);
+-- attempt_no = 1 initial, +1 per escalation (max 2); abstain_reason = the n8n
+-- ABSTAINED_* dq_flag of the job's latest answer (set by SP_FI_EXTRACT);
+-- escalation_state = INITIAL | ESCALATED_<why> | EXHAUSTED_<why> (set by SP_FI_PLAN).
+-- One column per ALTER: a multi-column ADD COLUMN IF NOT EXISTS only guards the first
+-- column and errors on the rest when they already exist (not re-runnable).
+ALTER TABLE DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.RESEARCH_JOBS ADD COLUMN IF NOT EXISTS source_lane STRING;
+ALTER TABLE DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.RESEARCH_JOBS ADD COLUMN IF NOT EXISTS attempt_no INT;
+ALTER TABLE DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.RESEARCH_JOBS ADD COLUMN IF NOT EXISTS abstain_reason STRING;
+ALTER TABLE DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.RESEARCH_JOBS ADD COLUMN IF NOT EXISTS escalation_state STRING;
+-- FACT_EXTERNAL_EVIDENCE is created in 08: IF EXISTS keeps a fresh in-order deploy safe
+-- (08 repeats the source_lane ALTER right after its CREATE). source_url is already in
+-- the 08 CREATE, so its ALTER is a guarded no-op kept for older copies of the table.
+ALTER TABLE IF EXISTS DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.FACT_EXTERNAL_EVIDENCE ADD COLUMN IF NOT EXISTS source_lane STRING;
+ALTER TABLE IF EXISTS DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.FACT_EXTERNAL_EVIDENCE ADD COLUMN IF NOT EXISTS source_url STRING;

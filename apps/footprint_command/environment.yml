@@ -1,0 +1,17 @@
+name: sf_env
+channels:
+  - snowflake
+dependencies:
+  - streamlit=1.52.2
+  - pandas
+  - numpy
+  - plotly
+  - pydeck
+  - networkx
+  - scipy
+  - matplotlib
+  - pillow
+  - reportlab
+  - pypdf
+  - cryptography
+  - asn1crypto

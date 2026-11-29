@@ -70,6 +70,8 @@ PRIORITY_BASIS = "PROVISIONAL_REVENUE_PROXY_PENDING_GAP"
 # --- Build (reproducible SQL) ------------------------------------------------
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SQL_DIR = REPO_ROOT / "sql" / "footprint_intel"
+# Order matters: 11/12/14 create tables 09 joins, so they run BEFORE 09; 13's TASK calls
+# SP_FI_REFRESH (defined in 09), so it runs AFTER 09; the benchmark snapshot stays last.
 SQL_FILES = [
     "00_resolve_udf.sql",         # own brand-resolution UDF (FP_RESOLVE_BRAND25)
     "01_schema_and_seeds.sql",
@@ -80,6 +82,10 @@ SQL_FILES = [
     "06_research_contract.sql",   # Phase-2 queue + landing + run-log DDL
     "07_planner.sql",             # SP_FI_PLAN (Cortex Planner)
     "08_verify_extract.sql",      # SP_FI_EXTRACT (Cortex Verifier)
-    "09_reconcile_marts.sql",     # external reconcile + gap marts
+    "11_feedback.sql",            # AE_FEEDBACK + V_AE_FEEDBACK_LATEST (Feedback lane)
+    "12_operator_resolution.sql", # DIM_OPERATOR_RESOLUTION (SF ultimate parent; D&B substitute)
+    "14_gold_eval.sql",           # GOLD_EVAL_LABELS seed (Eval lane ground truth)
+    "09_reconcile_marts.sql",     # external reconcile + gap marts (+ SP_FI_REFRESH)
+    "13_recurring.sql",           # TASK_FI_REFRESH (created SUSPENDED) -> CALL SP_FI_REFRESH()
     "10_benchmark_snapshot.sql",  # one-time opt15 comparison snapshot (apps read our copy)
 ]

@@ -3,6 +3,7 @@
 `python -m footprint_intel build`  — (re)creates all objects in the two
                                      FOOTPRINT_INTELLIGENCE schemas from the SQL files.
 `python -m footprint_intel verify` — row-count sanity checks.
+`python -m footprint_intel eval`   — precision/recall/MAE vs GOLD_EVAL_LABELS (footprint_intel.eval).
 """
 from __future__ import annotations
 
@@ -88,6 +89,8 @@ def refresh(connection_name: str | None = None) -> str:
     Run after n8n lands SerpApi results and SP_FI_EXTRACT grains them — this picks
     up the new FACT_EXTERNAL_EVIDENCE rows into INT_EXTERNAL_FOOTPRINT, MART_GAP_CELL,
     MART_BRAND_SOW and MART_NEXT_BEST_ACTION. Internal layers are untouched.
+    Scheduled equivalent: TASK_FI_REFRESH (13) calls SP_FI_REFRESH, which wraps the same
+    09 unit; build creates that task SUSPENDED (see 13_recurring.sql to resume it).
     """
     fname = "09_reconcile_marts.sql"
     conn = get_connection(connection_name)
