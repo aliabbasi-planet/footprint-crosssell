@@ -1,0 +1,25 @@
+# ===========================================================================
+# Deploy manifest for the Cortex semantic view + agent.
+#
+# This lists the two code-authored objects and where they are created. The
+# destination is config-driven (env placeholders), so a cloner who sets their
+# environment deploys both into their own workspace. `footprint deploy agent`
+# reads this file, substitutes the placeholders, and runs the deploy steps in
+# README.md. It is a thin convenience manifest -- the agent-studio CLI maintains
+# its own tracking separately.
+# ===========================================================================
+project:
+  name: footprint_enterprise
+
+semantic_views:
+  - name: SV_FOOTPRINT_ENTERPRISE
+    file: SV_FOOTPRINT_ENTERPRISE.sv.yaml
+    fqn: ${FOOTPRINT_CORTEX_DB}.${FOOTPRINT_CORTEX_SCHEMA}.SV_FOOTPRINT_ENTERPRISE
+
+agents:
+  - name: AGENT_FOOTPRINT_ENTERPRISE
+    file: AGENT_FOOTPRINT_ENTERPRISE.agent.yaml
+    fqn: ${FOOTPRINT_CORTEX_DB}.${FOOTPRINT_CORTEX_SCHEMA}.AGENT_FOOTPRINT_ENTERPRISE
+    # The agent's Analyst tool points at the semantic view above.
+    depends_on:
+      - SV_FOOTPRINT_ENTERPRISE

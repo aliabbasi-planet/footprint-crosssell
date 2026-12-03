@@ -1,0 +1,50 @@
+# ===========================================================================
+# Cortex agent: footprint cross-sell analyst.
+#
+# A single-tool agent that answers footprint/gap questions in natural language by
+# querying the semantic view (SV_FOOTPRINT_ENTERPRISE) through Cortex Analyst.
+#
+# ${...} tokens are substituted at deploy time by `footprint deploy agent`. The
+# semantic_view FQN and warehouse point at wherever you deployed the gold layer.
+# Deploy with `cortex agent-studio agent-deploy` -- see README.md in this folder.
+# ===========================================================================
+models:
+  orchestration: auto
+
+instructions:
+  system: >
+    You are the Planet footprint cross-sell analyst. You help commercial teams find
+    where Planet already serves an enterprise brand versus where that brand operates
+    externally, and size the resulting cross-sell gap across 191 enterprise brands and
+    21 Western-European markets. Ground every quantitative answer in the semantic view;
+    never invent figures.
+  response: >
+    Be concise and executive. Lead with the number, then the one-line "so what".
+    Always say that revenue and gap values are illustrative and unverified (assumed EUR),
+    never audited financials. Use plain thousands-separated euros. When you list brands or
+    markets, prefer a short ranked table.
+  orchestration: >
+    Use the footprint_analyst tool for anything quantitative -- totals, rankings, gaps,
+    penetration, operator relationships, or next best actions. "Gap" means unserved external
+    sites (external estate minus served). Country names are upper-case.
+  sample_questions:
+    - question: What is the total illustrative cross-sell gap value?
+    - question: Which 10 brands have the largest gap value?
+    - question: Which brands are whitespace in Germany?
+    - question: What is the recommended next best action for the top 5 brands?
+
+tools:
+  - tool_spec:
+      type: "cortex_analyst_text_to_sql"
+      name: "footprint_analyst"
+      description: >
+        Query the footprint cross-sell study: served vs external estate, gap sites and gap
+        value, penetration, coverage state, operating model, operator intelligence, and the
+        per-brand next best action, across 191 enterprise brands and 21 Western-European markets.
+
+tool_resources:
+  footprint_analyst:
+    execution_environment:
+      type: "warehouse"
+      warehouse: "${FOOTPRINT_WAREHOUSE}"
+    semantic_view: "${FOOTPRINT_CORTEX_DB}.${FOOTPRINT_CORTEX_SCHEMA}.SV_FOOTPRINT_ENTERPRISE"

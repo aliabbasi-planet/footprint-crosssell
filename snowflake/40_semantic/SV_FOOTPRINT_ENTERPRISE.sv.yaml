@@ -1,0 +1,276 @@
+# ===========================================================================
+# Semantic view: footprint cross-sell gap.
+#
+# A business-terminology layer over the gold marts so Cortex Analyst (and the
+# Cortex agent) can answer questions like "what is the total gap value?" or
+# "which brands have the biggest whitespace in Germany?" without hand-written SQL.
+#
+# ${FOOTPRINT_PRES_DB} / ${FOOTPRINT_SCHEMA} are substituted at deploy time by
+# `footprint deploy agent` (same templating as the native SQL). Deploy with
+# SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML -- see README.md in this folder.
+# ===========================================================================
+name: footprint_enterprise
+description: >
+  Planet cross-sell footprint study across 191 enterprise brands and 21
+  Western-European markets. Measured internal "served" footprint from CCL versus
+  citation-gated external estate, giving a per-brand and per-cell gap, penetration,
+  and illustrative opportunity value, plus the recommended next best action.
+
+tables:
+  - name: brand_sow
+    description: One row per brand -- served footprint, TTM revenue, external estate, and gap.
+    base_table:
+      database: ${FOOTPRINT_PRES_DB}
+      schema: ${FOOTPRINT_SCHEMA}
+      table: MART_BRAND_SOW
+    primary_key:
+      columns: [BRAND]
+    dimensions:
+      - name: brand
+        expr: BRAND
+        data_type: VARCHAR
+        description: Enterprise brand name (upper-case).
+        synonyms: [account, customer, chain, merchant]
+      - name: vertical
+        expr: VERTICAL
+        data_type: VARCHAR
+        description: Business type (Hotels, F&B / QSR, Luxury / Retail, Travel / Mobility, Other).
+        synonyms: [sector, industry, segment]
+      - name: enterprise_flag
+        expr: ENTERPRISE_FLAG
+        data_type: VARCHAR
+        description: Whether the brand is on the enterprise book (Y / N / UNKNOWN).
+      - name: ae_owner
+        expr: AE_OWNER
+        data_type: VARCHAR
+        description: Account executive who owns the brand; NULL is an ownership gap.
+        synonyms: [account executive, owner, rep]
+      - name: sow_state
+        expr: SOW_STATE
+        data_type: VARCHAR
+        description: PENDING_EXTERNAL where no external evidence exists yet, else EXTERNAL_PRESENT.
+    facts:
+      - name: served_stores
+        expr: SERVED_STORES
+        data_type: NUMBER
+        description: Distinct sites Planet already serves for the brand.
+      - name: rev_ttm_eur
+        expr: REV_TTM_EUR
+        data_type: NUMBER
+        description: Trailing-twelve-month Planet revenue (assumed EUR, unverified).
+      - name: external_sites
+        expr: EXTERNAL_SITES
+        data_type: NUMBER
+        description: Reconciled external estate (brand's total sites across its markets).
+      - name: gap_sites
+        expr: GAP_SITES
+        data_type: NUMBER
+        description: Unserved sites (external minus served, floored at zero).
+      - name: gap_value_illustrative_eur
+        expr: GAP_VALUE_ILLUSTRATIVE_EUR
+        data_type: NUMBER
+        description: Illustrative opportunity value of the gap (unserved sites x revenue per store).
+    metrics:
+      - name: total_served_stores
+        expr: SUM(brand_sow.served_stores)
+        description: Total served sites across brands.
+      - name: total_revenue_eur
+        expr: SUM(brand_sow.rev_ttm_eur)
+        description: Total TTM Planet revenue.
+        synonyms: [total revenue, revenue]
+      - name: total_gap_value_eur
+        expr: SUM(brand_sow.gap_value_illustrative_eur)
+        description: Total illustrative gap value (the headline cross-sell opportunity).
+        synonyms: [opportunity, total opportunity, headline gap]
+      - name: total_external_sites
+        expr: SUM(brand_sow.external_sites)
+        description: Total reconciled external estate.
+      - name: brand_count
+        expr: COUNT(brand_sow.brand)
+        description: Number of brands.
+
+  - name: gap_cell
+    description: One row per brand x country -- the market-level whitespace and depth.
+    base_table:
+      database: ${FOOTPRINT_PRES_DB}
+      schema: ${FOOTPRINT_SCHEMA}
+      table: MART_GAP_CELL
+    dimensions:
+      - name: brand
+        expr: BRAND
+        data_type: VARCHAR
+        description: Enterprise brand name.
+      - name: vertical
+        expr: VERTICAL
+        data_type: VARCHAR
+        description: Business type.
+      - name: country
+        expr: COUNTRY
+        data_type: VARCHAR
+        description: In-scope Western-European market (upper-case).
+        synonyms: [market, geography, geo]
+      - name: coverage_state
+        expr: COVERAGE_STATE
+        data_type: VARCHAR
+        description: WHITESPACE (serve none), PARTIAL, SATURATED, or NO_EXTERNAL.
+      - name: operating_model
+        expr: OPERATING_MODEL
+        data_type: VARCHAR
+        description: OWNED / FRANCHISED / MIXED / UNKNOWN for the brand in the market.
+      - name: external_reliability
+        expr: EXTERNAL_RELIABILITY
+        data_type: VARCHAR
+        description: Evidence grade of the external count (CORROBORATED, CONFLICTED, HIGH_AUTHORITY, ...).
+      - name: confidence_band
+        expr: CONFIDENCE_BAND
+        data_type: VARCHAR
+        description: HIGH / MEDIUM / LOW confidence in the external count.
+    facts:
+      - name: served_stores
+        expr: SERVED_STORES
+        data_type: NUMBER
+      - name: external_sites
+        expr: EXTERNAL_SITES
+        data_type: NUMBER
+      - name: gap_sites
+        expr: GAP_SITES
+        data_type: NUMBER
+      - name: gap_value_illustrative_eur
+        expr: GAP_VALUE_ILLUSTRATIVE_EUR
+        data_type: NUMBER
+    metrics:
+      - name: cell_gap_value_eur
+        expr: SUM(gap_cell.gap_value_illustrative_eur)
+        description: Illustrative gap value summed over cells.
+      - name: cell_gap_sites
+        expr: SUM(gap_cell.gap_sites)
+        description: Unserved sites summed over cells.
+      - name: cell_count
+        expr: COUNT(gap_cell.brand)
+        description: Number of brand x country cells.
+
+  - name: next_best_action
+    description: One row per brand -- recommended commercial action and the priority ranking.
+    base_table:
+      database: ${FOOTPRINT_PRES_DB}
+      schema: ${FOOTPRINT_SCHEMA}
+      table: MART_NEXT_BEST_ACTION
+    primary_key:
+      columns: [BRAND]
+    dimensions:
+      - name: brand
+        expr: BRAND
+        data_type: VARCHAR
+      - name: recommended_action
+        expr: RECOMMENDED_ACTION
+        data_type: VARCHAR
+        description: The plain-language next best action for the brand.
+        synonyms: [action, recommendation, next step]
+      - name: play_type
+        expr: PLAY_TYPE
+        data_type: VARCHAR
+        description: DIRECT_TO_BRAND / OPERATOR_PLAY / DIRECT_AND_OPERATOR / UNKNOWN.
+      - name: nba_state
+        expr: NBA_STATE
+        data_type: VARCHAR
+        description: EXTERNAL_GROUNDED when evidence exists, else PROVISIONAL_PENDING_EXTERNAL.
+      - name: reliability_tier
+        expr: RELIABILITY_TIER
+        data_type: VARCHAR
+        description: High / Medium / Low internal reliability tier.
+      - name: top_cross_brand_operator
+        expr: TOP_CROSS_BRAND_OPERATOR
+        data_type: VARCHAR
+        description: Operator Planet already serves that also runs this brand (the warm-intro lever).
+    facts:
+      - name: priority_value
+        expr: PRIORITY_VALUE
+        data_type: NUMBER
+        description: Ranking value -- illustrative gap value where known, else TTM revenue.
+      - name: gap_sites
+        expr: GAP_SITES
+        data_type: NUMBER
+    metrics:
+      - name: total_priority_value
+        expr: SUM(next_best_action.priority_value)
+        description: Total priority value across brands.
+
+  - name: operator_intel
+    description: One row per brand x country -- the internal vs external operator and any contradiction.
+    base_table:
+      database: ${FOOTPRINT_PRES_DB}
+      schema: ${FOOTPRINT_SCHEMA}
+      table: MART_OPERATOR_INTEL
+    dimensions:
+      - name: brand
+        expr: BRAND
+        data_type: VARCHAR
+      - name: country
+        expr: COUNTRY
+        data_type: VARCHAR
+      - name: external_operator
+        expr: EXTERNAL_OPERATOR
+        data_type: VARCHAR
+        description: The verified external operator / franchisee for the brand in the market.
+        synonyms: [operator, franchisee, partner]
+      - name: relationship_type
+        expr: RELATIONSHIP_TYPE
+        data_type: VARCHAR
+        description: COMPANY_OWNED / FRANCHISED / MASTER_FRANCHISEE / JOINT_VENTURE / LICENSEE.
+      - name: validation_state
+        expr: VALIDATION_STATE
+        data_type: VARCHAR
+        description: GOLD / CORROBORATED_CLEAN / NEEDS_REVIEW / VERIFIED_INTERNAL / NO_EXTERNAL.
+      - name: operator_contradiction
+        expr: OPERATOR_CONTRADICTION
+        data_type: VARCHAR
+        description: MATCH / CONTRADICTION / NO_EXTERNAL / NOT_SERVED between internal and external operator.
+    facts:
+      - name: served_stores
+        expr: SERVED_STORES
+        data_type: NUMBER
+    metrics:
+      - name: served_cells
+        expr: COUNT(operator_intel.brand)
+        description: Number of operator cells.
+
+relationships:
+  - name: gap_cell_to_brand
+    left_table: gap_cell
+    right_table: brand_sow
+    relationship_columns:
+      - left_column: BRAND
+        right_column: BRAND
+  - name: next_best_action_to_brand
+    left_table: next_best_action
+    right_table: brand_sow
+    relationship_columns:
+      - left_column: BRAND
+        right_column: BRAND
+  - name: operator_intel_to_brand
+    left_table: operator_intel
+    right_table: brand_sow
+    relationship_columns:
+      - left_column: BRAND
+        right_column: BRAND
+
+verified_queries:
+  - name: total_gap_value
+    question: What is the total illustrative cross-sell gap value?
+    use_as_onboarding_question: true
+    sql: SELECT SUM(gap_value_illustrative_eur) AS total_gap_value_eur FROM ${FOOTPRINT_PRES_DB}.${FOOTPRINT_SCHEMA}.MART_BRAND_SOW
+  - name: top_brands_by_gap
+    question: Which 10 brands have the largest gap value?
+    use_as_onboarding_question: true
+    sql: SELECT brand, gap_value_illustrative_eur FROM ${FOOTPRINT_PRES_DB}.${FOOTPRINT_SCHEMA}.MART_BRAND_SOW WHERE gap_value_illustrative_eur IS NOT NULL ORDER BY gap_value_illustrative_eur DESC LIMIT 10
+  - name: whitespace_in_market
+    question: Which brands are whitespace in Germany?
+    sql: SELECT brand, external_sites, gap_sites FROM ${FOOTPRINT_PRES_DB}.${FOOTPRINT_SCHEMA}.MART_GAP_CELL WHERE country = 'GERMANY' AND coverage_state = 'WHITESPACE' ORDER BY gap_value_illustrative_eur DESC NULLS LAST
+
+module_custom_instructions:
+  sql_generation: >
+    Revenue and gap values are in euros and are explicitly unverified/illustrative; never present
+    them as audited financials. "Gap" means unserved external sites (external estate minus served),
+    floored at zero. Prefer the brand_sow table for brand-level totals and gap_cell for
+    brand-by-market detail. Country names are upper-case (e.g. 'UNITED KINGDOM'). When a user asks
+    for "opportunity" or "the gap", use gap_value_illustrative_eur.
