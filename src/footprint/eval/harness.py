@@ -26,7 +26,7 @@ import statistics
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .. import config
+from . import _scope as config
 from . import calibration
 
 GOLD_TABLE = f"{config.CORE}.GOLD_EVAL_LABELS"
@@ -406,7 +406,7 @@ def run_eval(connection_name: str | None = None, *, rel_tol: float = REL_TOL,
         raise ValueError(f"gold_source must be auto|table|csv, got {gold_source!r}")
     conn = None
     if fetch is None:
-        from ..io.snowflake_io import get_connection
+        from ..io import get_connection
 
         conn = get_connection(connection_name)
         fetch = _cursor_fetch(conn)
