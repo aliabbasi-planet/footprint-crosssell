@@ -1,0 +1,45 @@
+# ---------------------------------------------------------------------------
+# CI — the offline quality gate. No Snowflake connection, no secrets.
+#
+# Everything here runs on a fresh checkout with nothing but PyPI: lint, compile,
+# SQL lint, an offline dbt parse, and the unit + offline-smoke tests. The
+# connected steps (build, deploy) live in deploy.yml and require secrets.
+# ---------------------------------------------------------------------------
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+
+jobs:
+  offline-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install the project with dev tooling
+        run: python -m pip install -e ".[dev]"
+
+      - name: Ruff (Python lint)
+        run: ruff check src tests
+
+      - name: Byte-compile (syntax) src + apps
+        run: python -m compileall -q src apps
+
+      - name: sqlfluff (dbt model lint, offline Jinja templater)
+        run: sqlfluff lint transform/models
+
+      - name: dbt parse (offline — builds the manifest, no warehouse)
+        working-directory: transform
+        run: |
+          cp profiles.example.yml profiles.yml
+          dbt parse --profiles-dir .
+
+      - name: Tests (unit + offline app/eval smoke)
+        run: pytest

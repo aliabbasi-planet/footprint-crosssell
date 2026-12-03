@@ -1,0 +1,18 @@
+# Owners for review routing. Replace the placeholder team with your own GitHub
+# team or usernames (e.g. @your-org/footprint-maintainers or @alice @bob).
+# The last matching pattern wins, so the specific rules below override the root.
+
+*                       @your-org/footprint-maintainers
+
+# The transformation DAG and its data contracts.
+/transform/             @your-org/footprint-data
+
+# Native Snowflake objects: UDFs, research procedures, semantic view, agent.
+/snowflake/             @your-org/footprint-data
+
+# The Streamlit applications.
+/apps/                  @your-org/footprint-apps
+
+# CI/CD and configuration.
+/.github/               @your-org/footprint-maintainers
+/config/                @your-org/footprint-maintainers

@@ -1,0 +1,75 @@
+# ---------------------------------------------------------------------------
+# Deploy — the connected steps. Manual only, and inert until the repository has
+# Snowflake secrets configured. Nothing here runs on a push or a PR.
+#
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_PRIVATE_KEY   (key-pair auth)
+# Destinations come from config/environments/<environment>.yaml, chosen below.
+# ---------------------------------------------------------------------------
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Config environment (config/environments/<name>.yaml)"
+        type: string
+        default: dev
+      action:
+        description: "What to deploy"
+        type: choice
+        default: build
+        options: [build, deploy-apps, deploy-agent, all]
+  # Uncomment to refresh the marts on a schedule (requires the secrets above):
+  # schedule:
+  #   - cron: "0 6 * * *"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install the project with dev tooling
+        run: python -m pip install -e ".[dev]"
+
+      - name: Configure the Snowflake connection from secrets
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.snowflake ~/.snowflake/keys
+          printf '%s' "$SNOWFLAKE_PRIVATE_KEY" > ~/.snowflake/keys/footprint.p8
+          cat > ~/.snowflake/connections.toml <<TOML
+          [FOOTPRINT_DEV]
+          account = "$SNOWFLAKE_ACCOUNT"
+          user = "$SNOWFLAKE_USER"
+          authenticator = "SNOWFLAKE_JWT"
+          private_key_path = "$HOME/.snowflake/keys/footprint.p8"
+          TOML
+
+      - name: Resolve environment variables
+        run: footprint env export --env "${{ inputs.environment }}" >> "$GITHUB_ENV"
+
+      - name: Build the pipeline (functions + research DDL, then dbt)
+        if: ${{ inputs.action == 'build' || inputs.action == 'all' }}
+        run: |
+          footprint apply --layer functions --env "${{ inputs.environment }}"
+          footprint apply --layer research --env "${{ inputs.environment }}"
+          cp transform/profiles.example.yml transform/profiles.yml
+          cd transform && dbt seed --profiles-dir . && dbt build --profiles-dir .
+
+      - name: Deploy the Streamlit apps
+        if: ${{ inputs.action == 'deploy-apps' || inputs.action == 'all' }}
+        run: footprint deploy apps --env "${{ inputs.environment }}"
+
+      - name: Deploy the semantic view + Cortex agent
+        if: ${{ inputs.action == 'deploy-agent' || inputs.action == 'all' }}
+        run: footprint deploy agent --env "${{ inputs.environment }}"
