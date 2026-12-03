@@ -29,3 +29,4 @@ entities:
       - lib/
       - app_config.json
       - environment.yml
+      - world_countries.geo.json
