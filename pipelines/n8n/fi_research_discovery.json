@@ -46,7 +46,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT job_id, brand, country, engine, question_kind, query, region_code, search_area\nFROM DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.RESEARCH_JOBS\nWHERE status = 'APPROVED'\nORDER BY priority DESC NULLS LAST, brand, country"
+        "query": "SELECT job_id, brand, country, engine, question_kind, query, region_code, search_area\nFROM DS_WORKSPACE.FOOTPRINT_AAB.RESEARCH_JOBS\nWHERE status = 'APPROVED'\nORDER BY priority DESC NULLS LAST, brand, country"
       },
       "credentials": {
         "snowflakeApi": {
@@ -66,7 +66,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "=INSERT INTO DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.RESEARCH_RUNS (run_id, jobs_requested, status)\nVALUES ('{{ $('Set run_id').first().json.run_id }}', {{ $('Get Approved Jobs').all().length }}, 'RUNNING')"
+        "query": "=INSERT INTO DS_WORKSPACE.FOOTPRINT_AAB.RESEARCH_RUNS (run_id, jobs_requested, status)\nVALUES ('{{ $('Set run_id').first().json.run_id }}', {{ $('Get Approved Jobs').all().length }}, 'RUNNING')"
       },
       "credentials": {
         "snowflakeApi": {
@@ -205,7 +205,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// Idempotent bulk MERGE into DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.LANDING_SERP_RAW. Reads per-job bundles from 'Parse + confirm + gate'.\nconst target = 'DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.LANDING_SERP_RAW';\nconst runId = $('Set run_id').first().json.run_id;\nconst COLS = [\"run_id\", \"job_id\", \"brand\", \"country\", \"engine\", \"question_kind\", \"query\", \"answer_markdown\", \"answer_text\", \"references_json\", \"citation_count\", \"result_url\", \"search_id\", \"dq_flags\", \"raw_payload\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = $('Parse + confirm + gate').all().map(i=>i.json.raw).filter(r=>r && r.job_id!==null && r.job_id!==undefined);\nif(!rows.length){ return [{ json: { sql: 'SELECT 1 /* no rows */', rows: 0 } }]; }\nconst values = rows.map(r => '('+lit(runId)+', '+COLS.slice(1).map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', ');\nconst src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.run_id=s.run_id AND t.job_id=s.job_id AND t.question_kind=s.question_kind AND t.engine=s.engine `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
+        "jsCode": "// Idempotent bulk MERGE into DS_WORKSPACE.FOOTPRINT_AAB.LANDING_SERP_RAW. Reads per-job bundles from 'Parse + confirm + gate'.\nconst target = 'DS_WORKSPACE.FOOTPRINT_AAB.LANDING_SERP_RAW';\nconst runId = $('Set run_id').first().json.run_id;\nconst COLS = [\"run_id\", \"job_id\", \"brand\", \"country\", \"engine\", \"question_kind\", \"query\", \"answer_markdown\", \"answer_text\", \"references_json\", \"citation_count\", \"result_url\", \"search_id\", \"dq_flags\", \"raw_payload\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = $('Parse + confirm + gate').all().map(i=>i.json.raw).filter(r=>r && r.job_id!==null && r.job_id!==undefined);\nif(!rows.length){ return [{ json: { sql: 'SELECT 1 /* no rows */', rows: 0 } }]; }\nconst values = rows.map(r => '('+lit(runId)+', '+COLS.slice(1).map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', ');\nconst src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.run_id=s.run_id AND t.job_id=s.job_id AND t.question_kind=s.question_kind AND t.engine=s.engine `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
       }
     },
     {
@@ -239,7 +239,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// Idempotent bulk MERGE into DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.LANDING_SERP_SIGNAL. Reads per-job bundles from 'Parse + confirm + gate'.\nconst target = 'DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.LANDING_SERP_SIGNAL';\nconst runId = $('Set run_id').first().json.run_id;\nconst COLS = [\"run_id\", \"job_id\", \"brand\", \"country\", \"signal_type\", \"product_family\", \"signal_key\", \"value_number\", \"value_text\", \"value_unit\", \"source_url\", \"citation_title\", \"snippet\", \"reliability_state\", \"confidence\", \"method\", \"as_of_period\", \"dq_flags\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = (() => { const r=[]; for(const it of $('Parse + confirm + gate').all()){ for(const s of (it.json.signals||[])){ if(s && s.source_url && (s.reliability_state==='SOURCE_CONFIRMED'||s.reliability_state==='CITATION_PRESENT')){ s.job_id = it.json.raw.job_id; r.push(s); } } } return r; })();\nif(!rows.length){ return [{ json: { sql: 'SELECT 1 /* no rows */', rows: 0 } }]; }\nconst values = rows.map(r => '('+lit(runId)+', '+COLS.slice(1).map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', ');\nconst src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.run_id=s.run_id AND t.job_id=s.job_id AND t.signal_type=s.signal_type AND t.signal_key=s.signal_key `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
+        "jsCode": "// Idempotent bulk MERGE into DS_WORKSPACE.FOOTPRINT_AAB.LANDING_SERP_SIGNAL. Reads per-job bundles from 'Parse + confirm + gate'.\nconst target = 'DS_WORKSPACE.FOOTPRINT_AAB.LANDING_SERP_SIGNAL';\nconst runId = $('Set run_id').first().json.run_id;\nconst COLS = [\"run_id\", \"job_id\", \"brand\", \"country\", \"signal_type\", \"product_family\", \"signal_key\", \"value_number\", \"value_text\", \"value_unit\", \"source_url\", \"citation_title\", \"snippet\", \"reliability_state\", \"confidence\", \"method\", \"as_of_period\", \"dq_flags\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = (() => { const r=[]; for(const it of $('Parse + confirm + gate').all()){ for(const s of (it.json.signals||[])){ if(s && s.source_url && (s.reliability_state==='SOURCE_CONFIRMED'||s.reliability_state==='CITATION_PRESENT')){ s.job_id = it.json.raw.job_id; r.push(s); } } } return r; })();\nif(!rows.length){ return [{ json: { sql: 'SELECT 1 /* no rows */', rows: 0 } }]; }\nconst values = rows.map(r => '('+lit(runId)+', '+COLS.slice(1).map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', ');\nconst src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.run_id=s.run_id AND t.job_id=s.job_id AND t.signal_type=s.signal_type AND t.signal_key=s.signal_key `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
       }
     },
     {
@@ -273,7 +273,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// Idempotent bulk MERGE into DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.LANDING_PLACE_MATCH. Reads per-job bundles from 'Parse + confirm + gate'.\nconst target = 'DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.LANDING_PLACE_MATCH';\nconst runId = $('Set run_id').first().json.run_id;\nconst COLS = [\"run_id\", \"job_id\", \"brand\", \"country\", \"place_id\", \"match_method\", \"as_of_period\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = (() => { const r=[]; for(const it of $('Parse + confirm + gate').all()){ for(const p of (it.json.places||[])){ if(p && p.place_id){ p.job_id = it.json.raw.job_id; r.push(p); } } } return r; })();\nif(!rows.length){ return [{ json: { sql: 'SELECT 1 /* no rows */', rows: 0 } }]; }\nconst values = rows.map(r => '('+lit(runId)+', '+COLS.slice(1).map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', ');\nconst src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.run_id=s.run_id AND t.job_id=s.job_id AND t.place_id=s.place_id `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
+        "jsCode": "// Idempotent bulk MERGE into DS_WORKSPACE.FOOTPRINT_AAB.LANDING_PLACE_MATCH. Reads per-job bundles from 'Parse + confirm + gate'.\nconst target = 'DS_WORKSPACE.FOOTPRINT_AAB.LANDING_PLACE_MATCH';\nconst runId = $('Set run_id').first().json.run_id;\nconst COLS = [\"run_id\", \"job_id\", \"brand\", \"country\", \"place_id\", \"match_method\", \"as_of_period\"];\nfunction lit(v){ if(v===null||v===undefined) return 'NULL'; if(typeof v==='number') return String(v);\n  if(typeof v==='boolean') return v?'TRUE':'FALSE'; return \"'\"+String(v).replace(/'/g,\"''\")+\"'\"; }\nconst rows = (() => { const r=[]; for(const it of $('Parse + confirm + gate').all()){ for(const p of (it.json.places||[])){ if(p && p.place_id){ p.job_id = it.json.raw.job_id; r.push(p); } } } return r; })();\nif(!rows.length){ return [{ json: { sql: 'SELECT 1 /* no rows */', rows: 0 } }]; }\nconst values = rows.map(r => '('+lit(runId)+', '+COLS.slice(1).map(c=>lit(r[c])).join(', ')+')').join(',\\n');\nconst cols = COLS.join(', ');\nconst src = COLS.map(c=>'s.'+c).join(', ');\nconst sql = `MERGE INTO ${target} AS t USING (SELECT * FROM VALUES\\n${values}\\nAS s(${cols})) AS s `\n  + `ON t.run_id=s.run_id AND t.job_id=s.job_id AND t.place_id=s.place_id `\n  + `WHEN NOT MATCHED THEN INSERT (${cols}) VALUES (${src});`;\nreturn [{ json: { sql, rows: rows.length } }];\n"
       }
     },
     {
@@ -307,7 +307,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "=UPDATE DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.RESEARCH_RUNS t\nSET t.jobs_processed  = r.jp,\n    t.api_calls       = r.ac,\n    t.signals_landed  = COALESCE(g.sl, 0),\n    t.est_cost_usd    = r.ec,\n    t.ended_at        = CURRENT_TIMESTAMP(),\n    t.status          = 'COMPLETE'\nFROM (\n    SELECT COUNT(DISTINCT job_id) AS jp, COUNT(*) AS ac, COUNT(*) * 0.02 AS ec\n    FROM DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.LANDING_SERP_RAW WHERE run_id = '{{ $('Set run_id').first().json.run_id }}'\n) r\nCROSS JOIN (\n    SELECT COUNT(*) AS sl FROM DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.LANDING_SERP_SIGNAL WHERE run_id = '{{ $('Set run_id').first().json.run_id }}'\n) g\nWHERE t.run_id = '{{ $('Set run_id').first().json.run_id }}'"
+        "query": "=UPDATE DS_WORKSPACE.FOOTPRINT_AAB.RESEARCH_RUNS t\nSET t.jobs_processed  = r.jp,\n    t.api_calls       = r.ac,\n    t.signals_landed  = COALESCE(g.sl, 0),\n    t.est_cost_usd    = r.ec,\n    t.ended_at        = CURRENT_TIMESTAMP(),\n    t.status          = 'COMPLETE'\nFROM (\n    SELECT COUNT(DISTINCT job_id) AS jp, COUNT(*) AS ac, COUNT(*) * 0.02 AS ec\n    FROM DS_WORKSPACE.FOOTPRINT_AAB.LANDING_SERP_RAW WHERE run_id = '{{ $('Set run_id').first().json.run_id }}'\n) r\nCROSS JOIN (\n    SELECT COUNT(*) AS sl FROM DS_WORKSPACE.FOOTPRINT_AAB.LANDING_SERP_SIGNAL WHERE run_id = '{{ $('Set run_id').first().json.run_id }}'\n) g\nWHERE t.run_id = '{{ $('Set run_id').first().json.run_id }}'"
       },
       "credentials": {
         "snowflakeApi": {
@@ -328,7 +328,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "=UPDATE DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.RESEARCH_JOBS\nSET status = 'DONE', run_id = '{{ $('Set run_id').first().json.run_id }}'\nWHERE status = 'APPROVED'"
+        "query": "=UPDATE DS_WORKSPACE.FOOTPRINT_AAB.RESEARCH_JOBS\nSET status = 'DONE', run_id = '{{ $('Set run_id').first().json.run_id }}'\nWHERE status = 'APPROVED'"
       },
       "credentials": {
         "snowflakeApi": {
@@ -349,7 +349,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "=CALL DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.SP_FI_EXTRACT('{{ $('Set run_id').first().json.run_id }}', 'claude-sonnet-4-5')"
+        "query": "=CALL DS_WORKSPACE.FOOTPRINT_AAB.SP_FI_EXTRACT('{{ $('Set run_id').first().json.run_id }}', 'claude-sonnet-4-5')"
       },
       "credentials": {
         "snowflakeApi": {

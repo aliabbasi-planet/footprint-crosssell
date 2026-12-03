@@ -2,9 +2,11 @@
 # Deploy — the connected steps. Manual only, and inert until the repository has
 # Snowflake secrets configured. Nothing here runs on a push or a PR.
 #
-# Required repository secrets (Settings -> Secrets and variables -> Actions):
-#   SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_PRIVATE_KEY   (key-pair auth)
-# Destinations come from config/environments/<environment>.yaml, chosen below.
+# Required repository secrets (Settings -> Secrets and variables -> Actions),
+# ideally scoped to a `dsworkspace` Environment:
+#   SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_PRIVATE_KEY   (key-pair / JWT)
+# Destinations come from config/environments/<environment>.yaml, chosen below
+# (dsworkspace.example.yaml -> DS_WORKSPACE.FOOTPRINT_AAB).
 # ---------------------------------------------------------------------------
 name: deploy
 
@@ -14,7 +16,7 @@ on:
       environment:
         description: "Config environment (config/environments/<name>.yaml)"
         type: string
-        default: dev
+        default: dsworkspace
       action:
         description: "What to deploy"
         type: choice
@@ -47,6 +49,7 @@ jobs:
         run: |
           mkdir -p ~/.snowflake ~/.snowflake/keys
           printf '%s' "$SNOWFLAKE_PRIVATE_KEY" > ~/.snowflake/keys/footprint.p8
+          chmod 600 ~/.snowflake/keys/footprint.p8
           cat > ~/.snowflake/connections.toml <<TOML
           [FOOTPRINT_DEV]
           account = "$SNOWFLAKE_ACCOUNT"
@@ -54,6 +57,14 @@ jobs:
           authenticator = "SNOWFLAKE_JWT"
           private_key_path = "$HOME/.snowflake/keys/footprint.p8"
           TOML
+          # Expose the same key-pair creds to dbt — its `prod` profile target reads
+          # these env vars, so the connected dbt build authenticates headlessly too.
+          {
+            echo "SNOWFLAKE_ACCOUNT=$SNOWFLAKE_ACCOUNT"
+            echo "SNOWFLAKE_USER=$SNOWFLAKE_USER"
+            echo "SNOWFLAKE_AUTHENTICATOR=snowflake_jwt"
+            echo "SNOWFLAKE_PRIVATE_KEY_PATH=$HOME/.snowflake/keys/footprint.p8"
+          } >> "$GITHUB_ENV"
 
       - name: Resolve environment variables
         run: footprint env export --env "${{ inputs.environment }}" >> "$GITHUB_ENV"
@@ -64,12 +75,18 @@ jobs:
           footprint apply --layer functions --env "${{ inputs.environment }}"
           footprint apply --layer research --env "${{ inputs.environment }}"
           cp transform/profiles.example.yml transform/profiles.yml
-          cd transform && dbt seed --profiles-dir . && dbt build --profiles-dir .
+          cd transform && dbt seed --profiles-dir . --target prod && dbt build --profiles-dir . --target prod
 
       - name: Deploy the Streamlit apps
         if: ${{ inputs.action == 'deploy-apps' || inputs.action == 'all' }}
-        run: footprint deploy apps --env "${{ inputs.environment }}"
+        run: |
+          python -m pip install snowflake-cli   # provides `snow`, used by `footprint deploy apps`
+          footprint deploy apps --env "${{ inputs.environment }}"
 
+      # NOTE: the agent half shells out to `cortex agent-studio` (the Cortex Code
+      # CLI), which is not available on a vanilla GitHub runner. Run
+      # `footprint deploy agent` locally, or use a self-hosted runner with the
+      # Cortex CLI. The semantic-view half works headless via the connector.
       - name: Deploy the semantic view + Cortex agent
         if: ${{ inputs.action == 'deploy-agent' || inputs.action == 'all' }}
         run: footprint deploy agent --env "${{ inputs.environment }}"

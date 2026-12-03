@@ -1,0 +1,40 @@
+# ---------------------------------------------------------------------------
+# Footprint Cross-Sell — DS_WORKSPACE.FOOTPRINT_AAB (committed example)
+#
+# The self-contained landing built in DS_WORKSPACE. Unlike the real, gitignored
+# dsworkspace.yaml (which uses a local SSO connection), this example is committed
+# so GitHub Actions can resolve the target with no local file. CI builds the
+# FOOTPRINT_DEV connection in connections.toml from key-pair repo secrets — see
+# .github/workflows/deploy.yml.
+# ---------------------------------------------------------------------------
+environment: dsworkspace
+
+snowflake:
+  # CI writes this connection from the SNOWFLAKE_* secrets (key-pair / JWT).
+  connection: FOOTPRINT_DEV
+  warehouse: DATA_SCIENCE
+  # Blank uses the connection/service-user default role. If dbt complains about
+  # an empty role, set this to the CI service user's role (e.g. DATA_SCIENTIST).
+  role: ""
+
+databases:
+  # One database, one schema: core (bronze/silver) and presentation (gold)
+  # both collapse into DS_WORKSPACE.FOOTPRINT_AAB.
+  core: DS_WORKSPACE
+  presentation: DS_WORKSPACE
+
+schema: FOOTPRINT_AAB
+
+streamlit:
+  stage: STG_STREAMLIT
+
+cortex:
+  database: DS_WORKSPACE
+  schema: FOOTPRINT_AAB
+  semantic_view: SV_FOOTPRINT_ENTERPRISE
+  agent: AGENT_FOOTPRINT_ENTERPRISE
+  model: claude-sonnet-4-5
+
+# CCL upstream read live (not copied) — the only shared dependency.
+sources:
+  database: PROD_PRESENTATION

@@ -72,6 +72,36 @@ This validates and creates the semantic view from
 `AGENT_FOOTPRINT_ENTERPRISE.agent.yaml` (`cortex agent-studio agent-deploy`). See
 `snowflake/40_semantic/README.md` for the manual equivalents and a smoke test.
 
+## CI/CD (GitHub Actions)
+
+Two workflows under `.github/workflows/`:
+
+- `ci.yml` — the offline gate (lint, `dbt parse`, tests). No Snowflake, no secrets; runs on every PR.
+- `deploy.yml` — the connected deploy, manual (`workflow_dispatch`). Defaults to the
+  `dsworkspace` environment (`DS_WORKSPACE.FOOTPRINT_AAB`) and `build`; also does
+  `deploy-apps`. It authenticates as a **key-pair** service user, so set these on a
+  `dsworkspace` GitHub Environment (Settings → Secrets and variables → Actions):
+
+  | Secret | Value |
+  | --- | --- |
+  | `SNOWFLAKE_ACCOUNT` | account identifier (e.g. `EHJCFME-DS90480`) |
+  | `SNOWFLAKE_USER` | CI service user (e.g. `SVC_GITHUB_ACTIONS`) |
+  | `SNOWFLAKE_PRIVATE_KEY` | the service user's PEM private key |
+
+  dbt runs with `--target prod` (the key-pair profile target). The `deploy-agent` step
+  shells out to the Cortex Code CLI (`cortex agent-studio`), which isn't on a vanilla
+  runner — run `footprint deploy agent` locally or on a self-hosted runner that has it.
+
+  Create the service user once (needs `USERADMIN`):
+
+  ```sql
+  CREATE USER SVC_GITHUB_ACTIONS TYPE = SERVICE
+    DEFAULT_ROLE = DATA_SCIENTIST
+    RSA_PUBLIC_KEY = '<public key body>'
+    COMMENT = 'GitHub Actions CI deploy (key-pair)';
+  GRANT ROLE DATA_SCIENTIST TO USER SVC_GITHUB_ACTIONS;
+  ```
+
 ## Scheduled refresh (optional, native)
 
 Refresh = `dbt build`. To run it inside Snowflake on a schedule, register the dbt
