@@ -1,0 +1,5 @@
+variant_norm,canonical,note
+nh,NH_MINOR,NH Hotel Group is operated by Minor Hotels
+minor,NH_MINOR,Minor Hotels = NH Hotel Group parent
+ssp,SSP_SELECT,SSP Group = Select Service Partner
+select service partner,SSP_SELECT,Select Service Partner = SSP Group

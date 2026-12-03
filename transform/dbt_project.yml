@@ -1,0 +1,70 @@
+# ---------------------------------------------------------------------------
+# dbt project: footprint cross-sell transformations
+#
+# dbt owns the transformation DAG from raw sources to the gold marts. It does
+# NOT own the UDFs, the n8n research blackboard, or the Cortex agent — those are
+# native Snowflake objects under ../snowflake, created before `dbt run`.
+#
+# Layering mirrors the medallion split across two databases:
+#   staging      -> views   in the CORE database (light cleaning of raw sources)
+#   intermediate -> tables   in the CORE database (reconciled working sets)
+#   marts        -> tables   in the PRESENTATION database (what apps/agent read)
+#   presentation -> views    in the PRESENTATION database (reporting cuts)
+#
+# Databases, schema, and warehouse come entirely from environment variables, so
+# one project builds into any workspace. Defaults are the reference values and
+# keep `dbt parse` working offline with nothing exported.
+# ---------------------------------------------------------------------------
+name: footprint
+version: "1.0.0"
+config-version: 2
+profile: footprint
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+snapshot-paths: ["snapshots"]
+analysis-paths: ["analyses"]
+
+target-path: target
+clean-targets:
+  - target
+  - dbt_packages
+
+# Fail the build if a model references a source/ref that resolves to nothing,
+# rather than silently producing an empty table.
+require-dbt-version: [">=1.7.0", "<2.0.0"]
+
+models:
+  footprint:
+    # One schema name is reused in both databases; generate_schema_name returns
+    # it verbatim (no dev_ prefix) so object names match the hand-written SQL.
+    +schema: "{{ env_var('FOOTPRINT_SCHEMA', 'FOOTPRINT_ENTERPRISE') }}"
+    staging:
+      +database: "{{ env_var('FOOTPRINT_CORE_DB', 'DEV_CORE_AAB') }}"
+      +materialized: view
+    intermediate:
+      +database: "{{ env_var('FOOTPRINT_CORE_DB', 'DEV_CORE_AAB') }}"
+      +materialized: table
+    marts:
+      +database: "{{ env_var('FOOTPRINT_PRES_DB', 'DEV_PRESENTATION_AAB') }}"
+      +materialized: table
+    presentation:
+      +database: "{{ env_var('FOOTPRINT_PRES_DB', 'DEV_PRESENTATION_AAB') }}"
+      +materialized: view
+
+seeds:
+  footprint:
+    # Reference dimensions live in the core database next to the staging layer.
+    +database: "{{ env_var('FOOTPRINT_CORE_DB', 'DEV_CORE_AAB') }}"
+    +schema: "{{ env_var('FOOTPRINT_SCHEMA', 'FOOTPRINT_ENTERPRISE') }}"
+
+# Project-level vars. The core database/schema are needed by models that call
+# the native UDFs (e.g. FP_SOURCE_TIER), which are not dbt objects.
+vars:
+  core_database: "{{ env_var('FOOTPRINT_CORE_DB', 'DEV_CORE_AAB') }}"
+  core_schema: "{{ env_var('FOOTPRINT_SCHEMA', 'FOOTPRINT_ENTERPRISE') }}"
+  # Start of the trailing-twelve-month revenue window (Apr 2024 - Mar 2025).
+  # Bump this when the measurement period rolls forward.
+  revenue_window_start: "2024-04-01"

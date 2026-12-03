@@ -1,0 +1,111 @@
+version: 2
+
+# ---------------------------------------------------------------------------
+# Seeds — version-controlled reference data.
+#
+# These are small, curated, non-confidential tables that belong in git: the
+# brand universe, country list, operator aliases, map centroids, product
+# eligibility, and the hand-verified gold labels. Keeping them as seeds (rather
+# than runtime inserts) makes the whole build reproducible from a clean checkout
+# and puts every change to ground-truth under code review.
+#
+# The brand/vertical/enterprise seeds are generated from the authoritative
+# workbook by `footprint seeds`; edit the workbook and regenerate, don't
+# hand-edit. Column types are pinned so dates and numbers never misinfer.
+# ---------------------------------------------------------------------------
+seeds:
+  - name: dim_country
+    description: The 21 in-scope Western-European markets.
+    config:
+      column_types:
+        country: varchar
+    columns:
+      - name: country
+        tests: [not_null, unique]
+
+  - name: seed_brand_vertical
+    description: The 191 enterprise brands and their vertical (raw input to DIM_BRAND).
+    config:
+      column_types:
+        brand: varchar
+        vertical: varchar
+    columns:
+      - name: brand
+        tests: [not_null, unique]
+      - name: vertical
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["Hotels", "F&B / QSR", "Luxury / Retail", "Travel / Mobility", "Other"]
+
+  - name: dim_enterprise
+    description: Enterprise flag, AE owner, and CRM book-revenue reference per brand.
+    config:
+      column_types:
+        brand: varchar
+        enterprise_flag: varchar
+        ae_owner: varchar
+        internal_ccc_revenue: number(38,0)
+    columns:
+      - name: brand
+        tests: [not_null, unique]
+
+  - name: dim_operator_alias
+    description: Curated acronym/parent equivalences (SSP = Select Service Partner, NH = Minor).
+    config:
+      column_types:
+        variant_norm: varchar
+        canonical: varchar
+        note: varchar
+
+  - name: dim_operator_group_canon
+    description: First-token -> clean group label for the fragmented operator groups.
+    config:
+      column_types:
+        variant_norm: varchar
+        canonical_label: varchar
+        note: varchar
+
+  - name: dim_country_geo
+    description: Country centroids (lat/lon) for the map visualisations.
+    config:
+      column_types:
+        country: varchar
+        lat: float
+        lon: float
+    columns:
+      - name: country
+        tests: [not_null, unique]
+
+  - name: dim_product_eligibility
+    description: Eligible Planet products per vertical, with a fit rank and rationale.
+    config:
+      column_types:
+        vertical: varchar
+        product: varchar
+        fit_rank: number(38,0)
+        rationale: varchar
+
+  - name: gold_operator_labels
+    description: Hand-verified operator truth per brand x country (each with a source + as_of).
+    config:
+      column_types:
+        brand: varchar
+        country: varchar
+        operator_name: varchar
+        relationship_type: varchar
+        parent_group: varchar
+        source_url: varchar
+        as_of: date
+        note: varchar
+
+  - name: gold_eval_labels
+    description: Hand-labelled external site counts from issuer filings (eval ground truth).
+    config:
+      column_types:
+        brand: varchar
+        country: varchar
+        external_units: number(38,0)
+        source_url: varchar
+        as_of: date
+        note: varchar

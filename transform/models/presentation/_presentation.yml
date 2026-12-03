@@ -1,0 +1,43 @@
+version: 2
+
+models:
+  - name: v_unified_cell
+    description: Brand x country gap economics joined to operator intelligence (the app's cell grain).
+    columns:
+      - name: brand
+        tests: [not_null]
+      - name: country
+        tests: [not_null]
+
+  - name: v_unified_brand
+    description: "Brand rollup: SoW + next-best-action + operator coverage summary."
+    columns:
+      - name: brand
+        tests: [not_null, unique]
+      - name: eu_presence_state
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["SERVED", "EXTERNAL_ONLY", "NO_FOOTPRINT_FOUND"]
+
+  - name: v_cell_priority
+    description: One transparent brand x market priority metric (sized cells only carry a composite).
+    columns:
+      - name: brand
+        tests: [not_null]
+      - name: country
+        tests: [not_null]
+
+  - name: v_brand_priority
+    description: Director-facing brand priority table + next-best-action explainability.
+    columns:
+      - name: brand
+        tests: [not_null, unique]
+
+  - name: v_build_invariants
+    description: Structural data-quality gates; result is PASS/FAIL per named invariant.
+    columns:
+      - name: result
+        tests:
+          - accepted_values:
+              values: ["PASS", "FAIL"]

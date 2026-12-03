@@ -1,0 +1,91 @@
+version: 2
+
+models:
+  - name: mart_gap_cell
+    description: >
+      Brand x country whitespace/depth: served vs external sites, gap, penetration,
+      coverage state, and illustrative opportunity value. One row per grid cell.
+    columns:
+      - name: brand
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_brand')
+              field: brand
+      - name: country
+        tests: [not_null]
+      - name: coverage_state
+        tests:
+          - accepted_values:
+              values: ["NO_EXTERNAL", "SATURATED", "WHITESPACE", "PARTIAL"]
+      - name: gap_sites
+        description: Unserved external sites; never negative (guarded by the build invariants).
+
+  - name: mart_brand_sow
+    description: Brand-level share-of-wallet backbone with external-aware gap columns.
+    columns:
+      - name: brand
+        tests: [not_null, unique]
+      - name: sow_state
+        tests:
+          - accepted_values:
+              values: ["PENDING_EXTERNAL", "EXTERNAL_PRESENT"]
+
+  - name: mart_brand_score
+    description: Glass-box reliability and provisional priority scores per brand.
+    columns:
+      - name: brand
+        tests: [not_null, unique]
+      - name: reliability_tier
+        tests:
+          - accepted_values:
+              values: ["High", "Medium", "Low"]
+
+  - name: mart_commercial_coverage
+    description: AE ownership coverage per brand.
+    columns:
+      - name: brand
+        tests: [not_null, unique]
+      - name: coverage_state
+        tests:
+          - accepted_values:
+              values: ["OWNERSHIP_GAP", "ASSIGNED"]
+
+  - name: mart_next_best_action
+    description: Per-brand action board with gap-aware priority, warm intro, and feedback re-rank.
+    columns:
+      - name: brand
+        tests: [not_null, unique]
+      - name: nba_state
+        tests:
+          - accepted_values:
+              values: ["EXTERNAL_GROUNDED", "PROVISIONAL_PENDING_EXTERNAL"]
+      - name: play_type
+        tests:
+          - accepted_values:
+              values: ["DIRECT_TO_BRAND", "OPERATOR_PLAY", "DIRECT_AND_OPERATOR", "UNKNOWN"]
+
+  - name: mart_operator_intel
+    description: Internal vs external operator per cell, with GOLD override and contradiction flag.
+    columns:
+      - name: brand
+        tests: [not_null]
+      - name: country
+        tests: [not_null]
+      - name: operator_contradiction
+        tests:
+          - accepted_values:
+              values: ["NO_EXTERNAL", "NOT_SERVED", "MATCH", "CONTRADICTION"]
+
+  - name: mart_operator_network
+    description: Operator/parent group -> brands x countries it runs, with served highlight.
+
+  - name: mart_operator_opportunities
+    description: Operators Planet already serves, flagged cross-brand vs single-brand.
+    columns:
+      - name: operator
+        tests: [not_null, unique]
+      - name: opportunity_type
+        tests:
+          - accepted_values:
+              values: ["CROSS_BRAND_WARM_INTRO", "SINGLE_BRAND"]

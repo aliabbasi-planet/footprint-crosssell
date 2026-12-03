@@ -1,0 +1,50 @@
+# ---------------------------------------------------------------------------
+# dbt connection profile (EXAMPLE)
+#
+# Copy to ~/.dbt/profiles.yml, or keep it here and run with
+# `dbt --profiles-dir .`. Everything is driven by environment variables so the
+# same profile targets any workspace — populate them with
+# `footprint env export --env dev` (plus your Snowflake account/user).
+#
+# dbt authenticates in its own right (it does not read connections.toml), so set
+# SNOWFLAKE_ACCOUNT / SNOWFLAKE_USER and one auth method below. Key-pair is
+# recommended for CI; externalbrowser (SSO) is convenient for a laptop.
+#
+# The database here is the CORE database (staging + intermediate land there).
+# The marts override the database to the PRESENTATION one via dbt_project.yml.
+# ---------------------------------------------------------------------------
+footprint:
+  target: dev
+  outputs:
+    dev:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT', '') }}"
+      user: "{{ env_var('SNOWFLAKE_USER', '') }}"
+
+      # --- Pick ONE authentication method ---
+      # SSO browser login (local developer):
+      authenticator: "{{ env_var('SNOWFLAKE_AUTHENTICATOR', 'externalbrowser') }}"
+      # Key-pair (automation/CI): set authenticator to 'snowflake_jwt' and:
+      # private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') }}"
+      # Password (simple local use): set authenticator to 'snowflake' and:
+      # password: "{{ env_var('SNOWFLAKE_PASSWORD', '') }}"
+
+      role: "{{ env_var('FOOTPRINT_ROLE', 'DATA_SCIENTIST') }}"
+      warehouse: "{{ env_var('FOOTPRINT_WAREHOUSE', 'DATA_SCIENCE') }}"
+      database: "{{ env_var('FOOTPRINT_CORE_DB', 'DEV_CORE_AAB') }}"
+      schema: "{{ env_var('FOOTPRINT_SCHEMA', 'FOOTPRINT_ENTERPRISE') }}"
+      threads: 4
+      client_session_keep_alive: false
+
+    prod:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT', '') }}"
+      user: "{{ env_var('SNOWFLAKE_USER', '') }}"
+      authenticator: "{{ env_var('SNOWFLAKE_AUTHENTICATOR', 'snowflake_jwt') }}"
+      private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') }}"
+      role: "{{ env_var('FOOTPRINT_ROLE', 'FOOTPRINT_DEPLOYER') }}"
+      warehouse: "{{ env_var('FOOTPRINT_WAREHOUSE', 'FOOTPRINT_WH') }}"
+      database: "{{ env_var('FOOTPRINT_CORE_DB', 'PROD_CORE') }}"
+      schema: "{{ env_var('FOOTPRINT_SCHEMA', 'FOOTPRINT_ENTERPRISE') }}"
+      threads: 8
+      client_session_keep_alive: false

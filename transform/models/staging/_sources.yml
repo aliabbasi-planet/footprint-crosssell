@@ -1,0 +1,144 @@
+version: 2
+
+# ---------------------------------------------------------------------------
+# Sources — everything dbt reads but does not build.
+#
+# Two kinds live here:
+#   1. CCL production data (the internal "served" backbone). Read-only upstream
+#      owned by another team; we only ever SELECT from it.
+#   2. The research blackboard + feedback tables in our own core schema. These
+#      are created (empty) by ../../snowflake and then filled by the n8n research
+#      loop and by the Streamlit apps. dbt treats them as sources so a build
+#      never drops the evidence the pipeline has accumulated.
+#
+# Databases/schemas are env-driven, so pointing the project at another workspace
+# is a matter of exporting different variables — never editing this file.
+# ---------------------------------------------------------------------------
+sources:
+  # --- Internal "served" backbone (CCL) --------------------------------------
+  - name: ccl_datamart
+    description: >
+      Planet CCL customer master (served sites/terminals). The measured internal
+      half of the footprint. Owned upstream; read-only here.
+    database: "{{ env_var('FOOTPRINT_SOURCE_DB', 'PROD_PRESENTATION') }}"
+    schema: DATAMART
+    tables:
+      - name: dim_ccl_customer
+        identifier: DIM_CCL_CUSTOMER
+        columns:
+          - name: brand
+          - name: customer_name
+          - name: sf_account_name
+          - name: sf_account_id
+          - name: country
+          - name: address
+          - name: uid
+          - name: city
+
+  - name: ccl_curated
+    description: Curated CCL revenue/volume by month — the TTM economic basis.
+    database: "{{ env_var('FOOTPRINT_SOURCE_DB', 'PROD_PRESENTATION') }}"
+    schema: CURATED
+    tables:
+      - name: curated_ccl_revenue
+        identifier: CURATED_CCL_REVENUE
+        columns:
+          - name: brand
+          - name: cust_name
+          - name: country
+          - name: datemonth
+          - name: total_revenue
+          - name: value_transactions
+          - name: count_transactions
+      - name: curated_salesforce_account
+        identifier: CURATED_SALESFORCE_ACCOUNT
+        description: >
+          Salesforce account hierarchy. The honest D&B substitute: we walk
+          parent_id / ultimate_parent to resolve each served operator to its
+          ultimate parent group (no D&B licence exists, so DUNS stays NULL).
+        columns:
+          - name: account_id
+          - name: account_name
+          - name: type
+          - name: parent_id
+          - name: ultimate_parent_id_c
+          - name: ultimate_parent_c
+          - name: is_deleted
+
+  # --- Research blackboard (n8n-fed, created empty by snowflake/20_research) ---
+  - name: blackboard
+    description: >
+      External evidence captured by the n8n research loop. Written by the verify
+      stored procedures; read by the reconcile models. Created empty on deploy so
+      the project parses and builds before any research has run.
+    database: "{{ env_var('FOOTPRINT_CORE_DB', 'DEV_CORE_AAB') }}"
+    schema: "{{ env_var('FOOTPRINT_SCHEMA', 'FOOTPRINT_ENTERPRISE') }}"
+    tables:
+      - name: fact_external_evidence
+        identifier: FACT_EXTERNAL_EVIDENCE
+        description: One citation-gated external fact per row (footprint counts, operating model).
+        columns:
+          - name: run_id
+          - name: job_id
+          - name: brand
+          - name: geo_name
+          - name: geo_grain
+          - name: fact_type
+          - name: count_basis
+          - name: value_number
+          - name: value_text
+          - name: confidence
+          - name: as_of_year
+          - name: source_url
+      - name: fact_operator_evidence
+        identifier: FACT_OPERATOR_EVIDENCE
+        description: One operator claim per row (who runs a brand in a country), citation-gated.
+        columns:
+          - name: brand
+          - name: geo_name
+          - name: operator_name
+          - name: relationship_type
+          - name: parent_group
+          - name: claimed_sites
+          - name: as_of_year
+          - name: source_url
+          - name: confidence
+      - name: landing_serp_raw
+        identifier: LANDING_SERP_RAW
+        description: Raw research-engine responses, kept for the data-quality abstain flags.
+        columns:
+          - name: run_id
+          - name: job_id
+          - name: dq_flags
+
+  # --- Feedback + review (app/proc-fed, created empty by snowflake/20_research) -
+  - name: feedback
+    description: >
+      Account-executive verdicts and operator-review decisions submitted through
+      the Streamlit apps. Append-only; surfaced to the marts via the staging
+      "_latest" models.
+    database: "{{ env_var('FOOTPRINT_CORE_DB', 'DEV_CORE_AAB') }}"
+    schema: "{{ env_var('FOOTPRINT_SCHEMA', 'FOOTPRINT_ENTERPRISE') }}"
+    tables:
+      - name: ae_feedback
+        identifier: AE_FEEDBACK
+        description: AE verdict per brand (and optional country) on a recommended action.
+        columns:
+          - name: feedback_id
+          - name: brand
+          - name: country
+          - name: verdict
+          - name: note
+          - name: created_at
+      - name: operator_review
+        identifier: OPERATOR_REVIEW
+        description: Human accept/reject of a resolved operator per brand x country.
+        columns:
+          - name: review_id
+          - name: brand
+          - name: country
+          - name: operator_name
+          - name: relationship
+          - name: parent_group
+          - name: decision
+          - name: created_at

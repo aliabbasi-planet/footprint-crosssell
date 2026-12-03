@@ -1,0 +1,40 @@
+version: 2
+
+models:
+  - name: dim_brand
+    description: The 191 enterprise brands with vertical, enterprise flag, and AE owner.
+    columns:
+      - name: brand
+        tests: [not_null, unique]
+      - name: vertical
+        tests: [not_null]
+
+  - name: brand_country_grid
+    description: The 191 x 21 = 4,011-cell study grid; the spine every footprint model joins onto.
+    columns:
+      - name: brand
+        tests: [not_null]
+      - name: country
+        tests: [not_null]
+
+  - name: int_internal_footprint
+    description: Measured served sites/terminals and TTM revenue per brand x country.
+    columns:
+      - name: brand
+        tests: [not_null]
+      - name: country
+        tests: [not_null]
+
+  - name: dim_operator_resolution
+    description: Served operator -> canonical operator + ultimate parent group (SF-derived).
+    columns:
+      - name: operator_raw
+        tests: [not_null, unique]
+
+  - name: int_brand_operator
+    description: The single published external operator per brand x country.
+    columns:
+      - name: brand
+        tests: [not_null]
+      - name: country
+        tests: [not_null]

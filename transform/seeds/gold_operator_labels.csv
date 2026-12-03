@@ -1,0 +1,3 @@
+brand,country,operator_name,relationship_type,parent_group,source_url,as_of,note
+BURGER KING,FRANCE,Groupe Bertrand,MASTER_FRANCHISEE,Groupe Bertrand,https://bertrand-franchise.com/franchises/burger-king,2024-01-01,Exclusive BK France master franchise since 2013; ~640 restaurants (2024-25)
+BURGER KING,BELGIUM,Groupe Bertrand,MASTER_FRANCHISEE,Groupe Bertrand,https://fr.wikipedia.org/wiki/Groupe_Bertrand,2024-01-01,Groupe Bertrand holds the BK master franchise for Belgium and France
