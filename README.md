@@ -1,162 +1,118 @@
-# Planet Footprint Intelligence
+# Planet Footprint Cross-Sell
 
-Self-contained cross-sell **gap analysis** for **25 enterprise brands × 21
-Western-European markets** (525 brand × country cells). It measures where Planet
-already serves each brand, sizes the external market with citation-gated evidence,
-and turns the gap into a prioritised, warm-intro-backed commercial lead list.
+Quantify the cross-sell opportunity for Planet across **191 enterprise brands x
+21 Western-European markets (4,011 brand-country cells)**: where Planet already
+serves a brand (measured from internal CCL data) versus where that brand actually
+operates (citation-gated external evidence), and the resulting gap, penetration,
+operator relationships, and next best action.
 
-This branch (`footprint_intel_limited`) is **fully independent** — it does not read
-or depend on the `optionA` or `option1.5 (opt15)` codebases or schemas. Its own
-brand-resolution UDF, enterprise seed, and multi-agent evidence pipeline stand alone.
+Everything is either **measured** from Planet's internal data or **externally
+grounded** through a verify-or-abstain research loop. External figures are
+citation-confirmed, grain-corrected, authority-tiered, and plausibility-guarded;
+weak evidence is flagged, never trusted silently. Nothing is guessed.
 
-## Method (multi-agent blackboard)
+## What's in the box
 
-Each lane reads and writes shared Snowflake tables (the blackboard); no lane calls
-another directly, so every hand-off is inspectable and re-runnable.
+- **A reproducible raw -> gold pipeline** — dbt owns the transformation DAG; a
+  clone + config + `dbt build` reproduces every mart.
+- **Two Streamlit apps** — an analyst dashboard (`footprint_intel`) and a
+  director command center (`footprint_command`), runnable locally and deployable
+  to Streamlit-in-Snowflake.
+- **A Cortex agent + semantic view** — ask the footprint study questions in
+  natural language.
+- **A research loop** — Snowflake Cortex plans and verifies; n8n does the web
+  lookups in between.
+
+Every destination (databases, schema, warehouse, agent location, stage) is
+**config-driven**, so anyone who clones this repo and fills in one environment
+file can build the whole thing — pipeline, apps, and agent — in **their own**
+Snowflake workspace.
+
+## Architecture at a glance
 
 ```
-Planner (SP_FI_PLAN) -> n8n Researcher -> Verifier (SP_FI_EXTRACT) -> Reconciler (09) -> AE feedback (11)
-      ^                                                                     |                  |
-      +---- weak cells re-queued with an escalated query (max 2 attempts) --+<---- re-ranks NBA +
-                          Eval (src/footprint_intel/eval) scores the result against GOLD_EVAL_LABELS (14)
+ PROD CCL  ─┐                              ┌─ apps/footprint_intel  (Streamlit)
+ (served)   │   dbt: staging ─ intermediate ─ marts ─ views        ┌─ apps/footprint_command
+            ├──────────────────────────────────────────────────────┤
+ n8n research│  (raw -> silver -> gold, in the medallion databases)  └─ Cortex agent + semantic view
+ (external) ─┘            ▲                         ▲
+                          │                         │
+          snowflake/ native: UDFs, research blackboard + Cortex planner/verifier
+          procedures, scheduled refresh task
 ```
 
-| Lane | Object | Role |
-|---|---|---|
-| Planner | `SP_FI_PLAN` (07) | VoI-gates the 525 cells and Cortex-authors one query per cell, emitted as two jobs: a `PRIMARY` lane and a `CORROBORATING` lane on a different engine (each its own `job_id`, so n8n runs both unchanged). Cells whose latest evidence is abstained, conflicted or single-source are re-queued with an escalated query (`attempt_no` ≤ 2, `escalation_state`) instead of blindly re-run. |
-| Researcher | n8n + SerpApi (`src/footprint_intel/n8n`) | Runs APPROVED jobs, confirms the cited digits are present on the fetched page, and flags `ABSTAINED_*` rather than guessing. |
-| Verifier | `SP_FI_EXTRACT` (08) | Grains each fact (country vs global, stock vs flow) into `FACT_EXTERNAL_EVIDENCE`, keeping `source_lane` + `source_url`; an abstained value is kept and down-weighted, never silently dropped. |
-| Reconciler | `09_reconcile_marts.sql` (+ `SP_FI_REFRESH`) | Authority-weighted merge (`FP_SOURCE_TIER`) into `INT_EXTERNAL_FOOTPRINT`, corroboration (distinct sources that agree within a tolerance; disagreement is surfaced, not averaged away), transparent confidence, owned/franchised play mix, gap marts, NBA. |
-| Feedback | `AE_FEEDBACK` / `V_AE_FEEDBACK_LATEST` (11) + both apps | AE verdicts (`GOOD` / `BAD` / `PURSUING` / `WON` / `LOST`) close the loop: the latest brand-level verdict (country NULL, as both apps write it) re-ranks the NBA as `FEEDBACK_RANK`; `PRIORITY_RANK` stays raw. |
-| Eval | `src/footprint_intel/eval` + `GOLD_EVAL_LABELS` (14) | Precision / recall / MAE against a hand-labelled gold set, plus a regression diff vs `BENCHMARK_OPT15`. |
+- **dbt** (`transform/`) collapses hundreds of hard-coded schema references to a
+  handful of config values via `ref()` / `source()`, and owns the validated
+  reconcile logic (the EUR 9.2M headline gap, the plausibility guard, warm-intro,
+  the re-research worklist).
+- **Native Snowflake SQL** (`snowflake/`) owns the parts dbt shouldn't: the
+  scalar UDFs the models call, the n8n-fed blackboard, the Cortex research
+  procedures, and the semantic view + agent.
 
-Reliability stance = **verify-or-abstain**: a cell with no qualifying external
-evidence is abstained (never guessed); weak sources are tiered `LOW` and flagged
-`LOW_SOURCE_REVIEW` rather than trusted silently. External figures are
-grain-corrected and source-authority-weighted.
-
-## Honest substitutes (what could not be built, and what stands in)
-
-- **D&B / DUNS → Salesforce parent groups.** There is no D&B licence, share or
-  secret, and every internal DUNS column is empty. `DIM_OPERATOR_RESOLUTION` (12)
-  resolves each served operator to a canonical entity and parent group from Planet's
-  own Salesforce hierarchy (`ULTIMATE_PARENT_ID_C`) for warm-intro rollups; `duns`
-  stays NULL. A public-register adapter (SEC EDGAR / UK Companies House) is
-  documented in 12 but **disabled**: it needs `SEC_EDGAR_UA` /
-  `COMPANIES_HOUSE_API_KEY` secrets plus an External Access Integration, and those
-  registers issue CIKs / company numbers, not DUNS.
-- **Calibrated confidence → transparent rule.** No labelled outcomes existed (all
-  evidence `UNREVIEWED`), so 09's confidence is a glass-box rule (source-tier
-  authority + corroboration agreement + abstain down-weight), not a fitted
-  probability. `eval/calibration.py` scaffolds Platt (scipy `minimize`) and isotonic
-  (scipy `isotonic_regression`) calibration that stays **inert** until there are
-  ≥ 100 scoreable gold-labelled pairs with ≥ 15 right and ≥ 15 wrong (isotonic only
-  from 250). scipy is optional (`pip install scipy`).
-- **Ground truth → seed gold set.** The opt15 benchmark shares sources with this
-  pipeline, so it is a regression check, not truth. Truth is a seed of 39 brand ×
-  country cells (6 brands) read off primary filings — 10-K, annual report / URD,
-  interim results — each with `source_url` + `as_of`
-  (`src/footprint_intel/eval/gold_labels.csv`, loaded by 14). That is 7.4% of the
-  525 cells and hotel-heavy, so the harness prints coverage and 95% intervals on
-  every run; add filing-backed rows to the CSV and 14 to grow it.
-- **Serverless schedule → suspended warehouse task.** Serverless tasks are blocked
-  (`EXECUTE MANAGED TASK` is not reachable) and the research half needs outbound
-  HTTP (no External Access Integration), so only the reconcile half runs in
-  Snowflake: `TASK_FI_REFRESH` (13) calls `SP_FI_REFRESH()` — the same 09 unit as
-  `refresh` — while the research half is scheduled in n8n.
-
-## Snowflake layout (medallion)
-
-| Layer | Schema | Objects |
-|---|---|---|
-| Bronze/silver | `DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE` | `FP_RESOLVE_BRAND25` (own UDF), `DIM_ENTERPRISE`/`DIM_BRAND`/`DIM_COUNTRY`/`BRAND_COUNTRY_GRID`, `INT_INTERNAL_FOOTPRINT`, `OPERATOR_MAP`/`OPERATOR_PORTFOLIO`, `DIM_OPERATOR_RESOLUTION`, research contract tables, `FACT_EXTERNAL_EVIDENCE`, `INT_EXTERNAL_FOOTPRINT`, `AE_FEEDBACK`/`V_AE_FEEDBACK_LATEST`, `GOLD_EVAL_LABELS`, `SP_FI_PLAN`, `SP_FI_EXTRACT`, `SP_FI_REFRESH`, `TASK_FI_REFRESH` |
-| Gold | `DEV_PRESENTATION_AAB.FOOTPRINT_INTELLIGENCE` | `MART_BRAND_SOW`, `MART_OPERATOR_OPPORTUNITIES`, `MART_COMMERCIAL_COVERAGE`, `MART_BRAND_SCORE`, `MART_GAP_CELL`, `MART_NEXT_BEST_ACTION`, `BENCHMARK_OPT15` (one-time comparison snapshot) |
-
-Internal source: `PROD_PRESENTATION.DATAMART.DIM_CCL_CUSTOMER` +
-`PROD_PRESENTATION.CURATED.CURATED_CCL_REVENUE` (CCL, 12 source systems).
-External source: the n8n + Cortex pipeline (the SerpApi key lives only in n8n).
+See [docs/architecture.md](docs/architecture.md) for the full picture.
 
 ## Repository layout
 
-```text
-sql/footprint_intel/     00 resolve UDF · 01 schemas+seeds · 02 internal · 03 operators
-                         04 marts · 05 scoring/NBA · 06 research contract · 07 planner
-                         08 verifier · 09 reconcile/gap (+SP_FI_REFRESH) · 10 benchmark snapshot (only opt15 ref)
-                         11 AE feedback · 12 operator resolution · 13 recurring task · 14 gold eval set
-src/footprint_intel/     build/verify/refresh/eval CLI, config, Snowflake IO, n8n workflow generator,
-                         eval/ (gold-set harness + calibration scaffold)
-apps/footprint_intel/    Analyst dashboard (gap, SoW, country map, NBA, benchmark, DQ)
-apps/footprint_command/  Executive command center + advanced analytics + signed-PDF report studio
+```
+transform/     dbt project: staging -> intermediate -> marts -> presentation views, seeds, tests
+snowflake/     native SQL: 00 setup · 10 functions · 20 research · 40 semantic (SV + agent) · 90 orchestration
+apps/          footprint_intel + footprint_command (Streamlit; local + Streamlit-in-Snowflake)
+src/footprint/ the operator CLI: config loader, SQL apply, app/agent deploy, seed generator, eval harness
+pipelines/n8n/ the external research workflows (builders + generated JSON)
+config/        config/environments/<env>.yaml — the one file you edit per workspace
+docs/          architecture, data contracts, deployment, reproducibility, methodology
+tests/         unit + offline smoke tests (the CI gate)
 ```
 
-`docs/` and `external-docs/` are git-ignored (local-only).
+## Quickstart
 
-## Build, refresh, eval
+```bash
+# 1. Install the operator CLI + dev tooling.
+python -m pip install -e ".[dev]"
 
-```powershell
-$env:SNOWFLAKE_DEFAULT_CONNECTION_NAME="EHJCFME-DS90480"; $env:PYTHONPATH="src"
-python -m footprint_intel build     # (re)create all objects from sql/footprint_intel/*.sql (00-14, config.SQL_FILES order)
-python -m footprint_intel verify    # row-count sanity checks
-python -m footprint_intel refresh   # rebuild only the external reconcile + gap marts (09), e.g. after an n8n run
-python -m footprint_intel eval      # precision / recall / MAE vs GOLD_EVAL_LABELS + regression diff vs BENCHMARK_OPT15
-python -m footprint_intel eval --gold-source csv   # score against the seed CSV (no table needed)
-python -m footprint_intel eval --json              # full metrics dict as JSON
+# 2. Point it at YOUR workspace: copy the example and edit the destinations.
+cp config/environments/dev.example.yaml config/environments/dev.yaml
+cp connections.toml.example ~/.snowflake/connections.toml      # fill in your account/creds
+$EDITOR config/environments/dev.yaml
+
+# 3. Load the resolved config into your shell (bash/zsh).
+eval "$(footprint env export --env dev)"
+
+# 4. Run the offline gate (no Snowflake needed).
+make check            # ruff, compile, sqlfluff, dbt parse, pytest
 ```
 
-Build order is `00`–`08`, then `11`, `12`, `14` (tables 09 joins), then `09`, then
-`13` (its task calls 09's `SP_FI_REFRESH`), with `10` last. The build is
-reproducible and non-destructive: jobs, evidence, feedback, operator-resolution and
-gold tables use `CREATE TABLE IF NOT EXISTS` (seeds via `MERGE`), and new columns
-arrive via `ALTER TABLE … ADD COLUMN IF NOT EXISTS`, so re-running never drops
-collected evidence, AE verdicts or gold labels.
+Build into your workspace (needs a Snowflake connection):
 
-## Scheduling the refresh
-
-`TASK_FI_REFRESH` (13) runs `CALL SP_FI_REFRESH()` daily at 05:00 UTC on the
-`DATA_SCIENCE` warehouse and is created **SUSPENDED**: `build` never starts a
-credit-spending schedule, and because it is `CREATE TASK IF NOT EXISTS`, a re-build
-never re-suspends a task you resumed. Resuming needs `EXECUTE TASK` held by the
-task's **owner** role (whichever role ran `build`). DATA_SCIENTIST inherits it
-through `SCH_FULL_DEV_AR` (checked 2026-11-23), so the owner can run:
-
-```sql
-ALTER TASK DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.TASK_FI_REFRESH RESUME;   -- start the daily schedule
-EXECUTE TASK DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.TASK_FI_REFRESH;         -- one-off run
-ALTER TASK DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.TASK_FI_REFRESH SUSPEND;  -- stop
+```bash
+footprint apply --layer functions --env dev    # UDFs the dbt models call
+footprint apply --layer research  --env dev    # empty research blackboard + procedures
+cd transform && dbt seed && dbt build           # raw -> gold, then run the tests
+footprint deploy apps  --env dev                # both Streamlit apps
+footprint deploy agent --env dev                # semantic view + Cortex agent
 ```
 
-If that grant goes away, grant `EXECUTE TASK ON ACCOUNT` to the owner or transfer
-ownership to a role that holds it (details in the header of `13_recurring.sql`).
-The research half (`SP_FI_PLAN` → n8n → `SP_FI_EXTRACT`) is scheduled in n8n: swap
-the workflow's Manual Trigger for a Schedule Trigger preceded by `CALL SP_FI_PLAN()`
-and finishing before 05:00 UTC — or append `CALL SP_FI_REFRESH()` after
-`SP_FI_EXTRACT` and leave the task suspended.
+Full, ordered instructions (including the scheduled refresh) are in
+[docs/deployment.md](docs/deployment.md); the clone-to-reproduce walkthrough is in
+[docs/reproducibility.md](docs/reproducibility.md).
 
-## Dashboards (local)
+## Running the apps locally
 
-```powershell
-$env:SNOWFLAKE_DEFAULT_CONNECTION_NAME="EHJCFME-DS90480"
-# Analyst dashboard
-Set-Location apps/footprint_intel;   streamlit run app.py --server.port 8522 --server.headless true
-# Executive command center (advanced analytics + signed PDF)
-Set-Location apps/footprint_command; streamlit run app.py --server.port 8523 --server.headless true
+```bash
+pip install -r apps/footprint_intel/requirements.txt
+eval "$(footprint env export --env dev)"
+streamlit run apps/footprint_intel/app.py
 ```
 
-## Benchmark vs the previous (option15) run
+The apps detect their runtime: the active Snowpark session when hosted in
+Snowflake, `st.connection("snowflake")` when local. See
+[apps/README.md](apps/README.md).
 
-`BENCHMARK_OPT15` is a **one-time snapshot** of option15's adjudicated footprint,
-copied into our own schema by `sql/footprint_intel/10_benchmark_snapshot.sql` purely
-so the dashboards can show the head-to-head. The apps read that snapshot, never the
-opt15 schema. It is a regression reference, not ground truth: option15 mixed ~37%
-internal-estimate echo into its "external" counts, and both runs lean on the same
-web answers. `python -m footprint_intel eval` therefore scores both against the
-gold set: on the integrated build (2026-11-23, 39 gold cells, tolerance max(1, 15%)) this
-pipeline was right on 85.7% of the cells it sized (recall 76.9%) against 54.1%
-(recall 51.3%) for option15, and the two agreed on 130 of 215 overlapping cells.
+## Status / guardrails
 
-## Compliance
-
-Output is sales **intelligence** for expanding share with existing customers — not
-marketing automation. No external page content is stored (only citation metadata +
-the resolved facts). Hand-off to Salesforce is reliability-gated and only after
-PIA + LIA + Privacy Notice.
+- Nothing is deployed by cloning. The connected steps are explicit (`footprint
+  apply` / `deploy`, `dbt build`) and read your config.
+- `config/environments/*.yaml`, `connections.toml`, and `.env` are git-ignored;
+  only the `*.example` variants are committed.
+- Revenue and gap values are illustrative and explicitly unverified (assumed
+  EUR) — see [docs/data_contracts.md](docs/data_contracts.md).
