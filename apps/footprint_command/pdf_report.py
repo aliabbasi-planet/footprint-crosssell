@@ -258,21 +258,12 @@ def generate_pdf(*, board: pd.DataFrame, bands: pd.DataFrame, operators: pd.Data
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
     s.append(kt)
 
-    # verdict vs opt15 (live numbers only; explicit unavailable state, never stale literals)
-    s.append(Paragraph("Reliability verdict vs the previous (option15) run", _ss["H"]))
-    if bench:
-        verdict_vs = (
-            f"On the {bench['both']} cells both methods sized, the median difference is "
-            f"<b>{bench['median_pct']:.1f}%</b> — they agree on typical cells. Where they diverge, "
-            f"the previous run is the unreliable one: <b>{bench['echo_pct']:.0f}% of its 'external' "
-            f"footprint was Planet's own internal estimate echoed back</b>"
-            + (f", plus grain blow-ups ({bench['worst']})" if bench.get("worst") else "") + ". ")
-    else:
-        verdict_vs = "The option15 benchmark was unavailable when this report was generated, so no head-to-head is quoted. "
+    # reliability of the evidence (self-standing; no external benchmark comparison)
+    s.append(Paragraph("Reliability of the evidence", _ss["H"]))
     s.append(Paragraph(
-        verdict_vs + "This pipeline is measured-or-abstained, citation-confirmed, grain-corrected and "
-        f"source-authority-weighted — so <b>{money(split.get('trusted'))} ({split.get('trusted_pct',0):.0f}%)</b> "
-        "of the actionable opportunity rests on high-authority or strictly corroborated sources.", _ss["Verdict"]))
+        "This pipeline is measured-or-abstained, citation-confirmed, grain-corrected and source-authority-weighted "
+        f"— so <b>{money(split.get('trusted'))} ({split.get('trusted_pct',0):.0f}%)</b> of the actionable "
+        "opportunity rests on high-authority or strictly corroborated sources.", _ss["Verdict"]))
     s.append(_chart_split(split))
 
     # strict corroboration (+ conflicted) and evaluation

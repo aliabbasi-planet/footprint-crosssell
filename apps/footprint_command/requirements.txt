@@ -1,15 +1,19 @@
-# Planet Footprint Command Center — executive app dependencies
-# (local Streamlit; also suitable for Streamlit-in-Snowflake with a matching environment)
+# Local development pins (pip). Inside Snowflake these come from the Anaconda
+# channel via environment.yml instead; this file is only for running the app on
+# your own machine against a Snowflake connection. The PAdES signing stack
+# (pyhanko) is local-only -- the hosted app degrades to unsigned PDF export.
 streamlit>=1.40
-snowflake-snowpark-python
+snowflake-snowpark-python>=1.14
 snowflake-connector-python>=3.6
 pandas
 numpy
 scipy
 plotly
+pydeck
+networkx
 matplotlib
 pillow
-# advanced PDF report + real digital signature
+# Advanced PDF report + real digital signature
 reportlab
 pypdf
 pyhanko

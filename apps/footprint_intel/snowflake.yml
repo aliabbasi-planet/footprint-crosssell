@@ -1,11 +1,31 @@
+# ---------------------------------------------------------------------------
+# Streamlit-in-Snowflake deploy manifest (Snowflake CLI v2).
+#
+# Deploy with the Snowflake CLI:
+#   snow streamlit deploy \
+#     --database "$FOOTPRINT_PRES_DB" --schema "$FOOTPRINT_SCHEMA" \
+#     --role "$FOOTPRINT_ROLE"
+#
+# `footprint deploy apps` wraps that call and also writes app_config.json from
+# your active environment first, so the hosted app reads the right databases.
+# The values below are the reference defaults; the CLI flags above override the
+# destination per workspace.
+# ---------------------------------------------------------------------------
 definition_version: 2
+
 entities:
-  footprint_intelligence:
+  footprint_intel:
     type: streamlit
     identifier:
-      name: FOOTPRINT_INTELLIGENCE_DASHBOARD
-    title: "Footprint Intelligence — 25 Brands (limited)"
+      name: FOOTPRINT_INTEL
+    stage: STG_STREAMLIT
     query_warehouse: DATA_SCIENCE
+    title: "Planet Footprint Intelligence"
     main_file: app.py
-    pages_dir: none
-    stage: dev_presentation_aab.footprint_intelligence.stg_streamlit
+    # Everything the app needs at runtime, uploaded to the stage.
+    artifacts:
+      - app.py
+      - marketing_viz.py
+      - lib/
+      - app_config.json
+      - environment.yml

@@ -1,5 +1,5 @@
 """
-Planet Footprint Intelligence — 25 enterprise brands x 21 Western-European markets
+Planet Footprint Intelligence — 191 enterprise brands x 21 Western-European markets
 ===================================================================================
 Professional commercial-activation dashboard for the cross-sell gap study.
 
@@ -10,8 +10,8 @@ reconciler). External figures are citation-confirmed, grain-corrected and
 source-authority-tiered; weak sources are flagged LOW_SOURCE_REVIEW rather than
 trusted silently. Nothing is guessed.
 
-Reads the gold marts in DEV_PRESENTATION_AAB.FOOTPRINT_INTELLIGENCE and the
-internal / external footprint + evidence in DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE.
+Reads the gold marts in DEV_PRESENTATION_AAB.FOOTPRINT_ENTERPRISE and the
+internal / external footprint + evidence in DEV_CORE_AAB.FOOTPRINT_ENTERPRISE.
 option15 / optionA are read-only benchmarks, never mutated.
 """
 from __future__ import annotations
@@ -30,18 +30,21 @@ import pydeck as pdk
 import streamlit as st
 
 import marketing_viz as MV
+from lib import config
+from lib.connection import execute_write, fetch_uncached
+from lib.connection import query as _sf_query
 
 st.set_page_config(
-    page_title="Planet Footprint Intelligence — 25 brands x 21 markets",
+    page_title="Planet Footprint Intelligence — 191 brands x 21 markets",
     page_icon=":material/travel_explore:",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# ── fully-qualified sources ────────────────────────────────────────────────────
-CORE = "DEV_CORE_AAB.FOOTPRINT_INTELLIGENCE"
-PRES = "DEV_PRESENTATION_AAB.FOOTPRINT_INTELLIGENCE"
-OPT15 = "DEV_PRESENTATION_AAB.FOOTPRINT_INTELLIGENCE.BENCHMARK_OPT15"
+# ── fully-qualified sources (resolved from config: env -> app_config.json -> defaults) ──
+CORE = config.CORE
+PRES = config.PRES
+OPT15 = config.OPT15
 
 # ── palette ──────────────────────────────────────────────────────────────────
 ACCENT = "#4299E1"
@@ -179,6 +182,51 @@ def load_geojson():
 _RAMP = {"YlOrRd": (237, 137, 54), "Blues": (66, 153, 225), "Greens": (72, 187, 120), "Purples": (159, 122, 234)}
 
 
+def deck_choropleth(vmap: dict, *, base_rgb=(49, 130, 206), label="value",
+                    fmt=lambda v: f"{v:,.0f}", lat=54.0, lon=10.0, zoom=2.9):
+    """High-contrast Europe choropleth (SiS-safe pydeck GeoJsonLayer).
+
+    Colours each country by the QUANTILE rank of its value (not value/max), so one dominant
+    country can no longer wash the rest to a single faint shade; low→light, high→saturated
+    base_rgb. Countries absent from vmap render as distinct no-data grey. vmap keys are the
+    title-cased country names used by the geojson 'name' property.
+    """
+    gj = load_geojson()
+    if gj is None:
+        return None
+    vals = sorted(float(v) for v in vmap.values() if v is not None and not pd.isna(v))
+    n = len(vals)
+
+    def _q(v):  # quantile position of v within the populated values, in [0,1]
+        if n <= 1:
+            return 1.0
+        import bisect
+        return bisect.bisect_right(vals, float(v)) / n
+
+    feats = []
+    for f in gj["features"]:
+        nm = (f.get("properties") or {}).get("name")
+        v = vmap.get(nm)
+        if v is None or pd.isna(v):
+            fill, tip = [128, 134, 142, 22], f"{nm}: no data in view"
+        else:
+            inten = 0.22 + 0.78 * _q(v)  # keep a visible floor so the lowest bucket still reads as coloured
+            r = int(255 - (255 - base_rgb[0]) * inten)
+            g = int(255 - (255 - base_rgb[1]) * inten)
+            b = int(255 - (255 - base_rgb[2]) * inten)
+            fill, tip = [r, g, b, 225], f"{nm}: {fmt(v)} {label}"
+        feats.append({"type": "Feature", "geometry": f["geometry"],
+                      "properties": {"name": nm, "fill": fill, "tip": tip}})
+    layer = pdk.Layer("GeoJsonLayer", data={"type": "FeatureCollection", "features": feats},
+                      stroked=True, filled=True, get_fill_color="properties.fill",
+                      get_line_color="[255, 255, 255, 60]", line_width_min_pixels=0.5,
+                      pickable=True, auto_highlight=True)
+    return pdk.Deck(layers=[layer], map_style=None,
+                    initial_view_state=pdk.ViewState(latitude=lat, longitude=lon, zoom=zoom, pitch=0),
+                    tooltip={"html": "<b>{tip}</b>",
+                             "style": {"backgroundColor": "#1A202C", "color": "#E8EDF3", "fontSize": "12px"}})
+
+
 def pct(x) -> str:
     return "—" if x is None or pd.isna(x) else f"{float(x)*100:.1f}%"
 
@@ -232,8 +280,8 @@ def panel(container, name: str):
 # ── data loaders ─────────────────────────────────────────────────────────────
 @st.cache_data(ttl=CACHE_TTL, show_spinner="Loading footprint intelligence…")
 def q(sql: str) -> pd.DataFrame:
-    # conn.query caches forever unless given a ttl; match the outer cache so refreshed marts show up.
-    return st.connection("snowflake").query(sql, ttl=CACHE_TTL)
+    # Cached at this layer (ttl) so a refreshed mart shows up on the next load.
+    return _sf_query(sql)
 
 
 def q_safe(sql: str) -> pd.DataFrame | None:
@@ -249,12 +297,7 @@ def has(df: pd.DataFrame | None, *cols: str) -> bool:
 
 
 def _fetch_uncached(sql: str) -> pd.DataFrame:
-    cur = st.connection("snowflake").cursor()
-    try:
-        cur.execute(sql)
-        return pd.DataFrame(cur.fetchall(), columns=[c[0].upper() for c in cur.description])
-    finally:
-        cur.close()
+    return fetch_uncached(sql)
 
 
 def load_feedback() -> pd.DataFrame | None:
@@ -271,16 +314,12 @@ def write_feedback(brand: str, verdict: str, ae_owner: str | None, note: str | N
     """Separate, uncached write path with bound parameters (never via q / conn.query)."""
     if verdict not in VERDICTS:
         raise ValueError(f"verdict must be one of {VERDICTS}")
-    cur = st.connection("snowflake").cursor()
-    try:
-        # qmark placeholders: st.connection forces snowflake.connector.paramstyle = "qmark" (so %s fails).
-        cur.execute(
-            f"INSERT INTO {CORE}.AE_FEEDBACK (brand, country, nba_ref, ae_owner, verdict, note) "
-            "VALUES (?, NULL, ?, ?, ?, ?)",
-            (brand, nba_ref[:500], (ae_owner or "").strip() or None, verdict, (note or "").strip() or None),
-        )
-    finally:
-        cur.close()
+    # qmark placeholders bound by the connection layer; never string-formatted.
+    execute_write(
+        f"INSERT INTO {CORE}.AE_FEEDBACK (brand, country, nba_ref, ae_owner, verdict, note) "
+        "VALUES (?, NULL, ?, ?, ?, ?)",
+        (brand, nba_ref[:500], (ae_owner or "").strip() or None, verdict, (note or "").strip() or None),
+    )
     q.clear()          # drop the cached mart reads so the next rerun re-reads after the write
     load_all.clear()
 
@@ -299,7 +338,9 @@ def load_all() -> dict:
         "flow": q_safe(f"SELECT * FROM {PRES}.V_WARMINTRO_FLOW"),
         "pb": q_safe(f"SELECT * FROM {PRES}.V_TARGET_PLAYBOOK"),
         "cpri": q_safe(f"SELECT * FROM {PRES}.V_CELL_PRIORITY"),
+        "needs_review": q_safe(f"SELECT * FROM {PRES}.V_EXTERNAL_NEEDS_REVIEW ORDER BY priority_rank"),
         "bp": q_safe(f"SELECT * FROM {PRES}.V_BRAND_PRIORITY"),
+        "ocand": q_safe(f"SELECT * FROM {PRES}.V_OPERATOR_CANDIDATES"),
         "opmap": q(f"SELECT * FROM {CORE}.OPERATOR_MAP ORDER BY sites DESC NULLS LAST"),
         "internal": q(f"SELECT * FROM {CORE}.INT_INTERNAL_FOOTPRINT"),
         "external": q(f"SELECT * FROM {CORE}.INT_EXTERNAL_FOOTPRINT"),
@@ -332,26 +373,35 @@ def load_freshness() -> pd.DataFrame | None:
 
 @st.cache_data(ttl=600)
 def load_benchmark() -> pd.DataFrame:
-    return q(f"""
-        WITH o AS (
-          SELECT UPPER(TRIM(brand)) brand, UPPER(TRIM(country)) country,
-                 MAX(adjudicated_store_count) opt15_sites,
-                 MAX(source_winner) source_winner,
-                 MAX(planet_est_stores) planet_est
-          FROM {OPT15} GROUP BY 1,2
-        ),
-        n AS (SELECT brand, country, external_sites new_sites, external_reliability, source_tier
-              FROM {CORE}.INT_EXTERNAL_FOOTPRINT)
-        SELECT COALESCE(o.brand,n.brand) brand, COALESCE(o.country,n.country) country,
-               o.opt15_sites, o.source_winner, o.planet_est,
-               n.new_sites, n.external_reliability, n.source_tier
-        FROM o FULL OUTER JOIN n ON o.brand=n.brand AND o.country=n.country
-    """)
+    # BENCHMARK_OPT15 is a legacy 25-brand artifact and is intentionally absent at
+    # enterprise scale. Degrade cleanly so the benchmark panels show "unavailable".
+    try:
+        return q(f"""
+            WITH o AS (
+              SELECT UPPER(TRIM(brand)) brand, UPPER(TRIM(country)) country,
+                     MAX(adjudicated_store_count) opt15_sites,
+                     MAX(source_winner) source_winner,
+                     MAX(planet_est_stores) planet_est
+              FROM {OPT15} GROUP BY 1,2
+            ),
+            n AS (SELECT brand, country, external_sites new_sites, external_reliability, source_tier
+                  FROM {CORE}.INT_EXTERNAL_FOOTPRINT)
+            SELECT COALESCE(o.brand,n.brand) brand, COALESCE(o.country,n.country) country,
+                   o.opt15_sites, o.source_winner, o.planet_est,
+                   n.new_sites, n.external_reliability, n.source_tier
+            FROM o FULL OUTER JOIN n ON o.brand=n.brand AND o.country=n.country
+        """)
+    except Exception:
+        return pd.DataFrame(columns=["BRAND", "COUNTRY", "OPT15_SITES", "SOURCE_WINNER",
+                                     "PLANET_EST", "NEW_SITES", "EXTERNAL_RELIABILITY", "SOURCE_TIER"])
 
 
 @st.cache_data(ttl=600)
 def load_opt15_mix() -> pd.DataFrame:
-    return q(f"SELECT source_winner, COUNT(*) n FROM {OPT15} GROUP BY 1 ORDER BY 2 DESC")
+    try:
+        return q(f"SELECT source_winner, COUNT(*) n FROM {OPT15} GROUP BY 1 ORDER BY 2 DESC")
+    except Exception:
+        return pd.DataFrame(columns=["SOURCE_WINNER", "N"])
 
 
 @st.cache_data(ttl=CACHE_TTL)
@@ -432,7 +482,9 @@ gap, ops, opmap = D["gap"], D["ops"], D["opmap"]
 opi = D["opi"]
 net_canon, flow, pb = D.get("net_canon"), D.get("flow"), D.get("pb")
 cpri = D.get("cpri")
+nr = D.get("needs_review")
 bp = D.get("bp")
+ocand = D.get("ocand")
 internal, external, evidence = D["internal"], D["external"], D["evidence"]
 jobs, runs = D["jobs"], D["runs"]
 FRESH = load_freshness()
@@ -446,7 +498,7 @@ def as_of(obj: str) -> str:
 
 def fqn(obj: str) -> str:
     layer = FRESH.loc[FRESH["TABLE_NAME"] == obj, "LAYER"] if FRESH is not None else pd.Series(dtype=object)
-    return f"{layer.iloc[0]}.FOOTPRINT_INTELLIGENCE.{obj}" if len(layer) else obj
+    return f"{layer.iloc[0]}.FOOTPRINT_ENTERPRISE.{obj}" if len(layer) else obj
 
 
 def prov(*objs: str) -> None:
@@ -457,10 +509,12 @@ def prov(*objs: str) -> None:
 # ── header ───────────────────────────────────────────────────────────────────
 st.title("Planet Footprint Intelligence")
 st.caption(
-    f"{sow['BRAND'].nunique()} enterprise brands · {gap['COUNTRY'].nunique()} Western-European markets · "
-    f"{len(gap)} brand × country cells — "
-    "internal footprint measured from CCL (12 source systems), external market sized by the "
-    "citation-gated, grain-corrected, authority-weighted multi-agent pipeline."
+    f"**{sow['BRAND'].nunique()} enterprise brands · {gap['COUNTRY'].nunique()} Western-European markets · "
+    f"{len(gap):,} brand × country cells** — of which "
+    f"**{gap.loc[gap['EXTERNAL_SITES'].notna(), 'BRAND'].nunique()} have a researched external footprint** "
+    "(the rest are single-site or service accounts — e.g. a parking garage or a city — with no external footprint "
+    "to size). Internal footprint measured from CCL (12 source systems); external market sized by the "
+    "citation-gated, grain-corrected, authority-weighted multi-agent pipeline (SerpApi evidence)."
 )
 hc = st.columns([6, 1], vertical_alignment="center")
 loaded = D.get("loaded_at")
@@ -478,6 +532,13 @@ if hc[1].button(":material/refresh: Refresh", width="stretch",
 # ── sidebar: scope + global filters ────────────────────────────────────────────
 all_brands = sorted(sow["BRAND"].dropna().unique().tolist())
 all_countries = sorted(gap["COUNTRY"].dropna().unique().tolist())
+all_verticals = sorted(gap["VERTICAL"].dropna().unique().tolist()) if "VERTICAL" in gap.columns else []
+OPVAL_STATES = ["GOLD", "VERIFIED_INTERNAL", "CORROBORATED_CLEAN", "NEEDS_REVIEW", "NO_EXTERNAL"]
+# Accounts worth footprint analysis: a researched external footprint OR we already serve them.
+# The rest are single-site / service accounts (parking garage, city, hospital) with nothing to size.
+footprint_brands = (set(gap.loc[gap["EXTERNAL_SITES"].notna(), "BRAND"].dropna().astype(str))
+                    | set(sow.loc[pd.to_numeric(sow["SERVED_STORES"], errors="coerce").fillna(0) > 0,
+                                  "BRAND"].dropna().astype(str)))
 run_row = runs.iloc[0] if len(runs) else None
 
 with st.sidebar:
@@ -492,12 +553,19 @@ with st.sidebar:
     st.caption("Leave a filter empty to include everything.")
     f_brands = st.multiselect("Brands", all_brands, default=[], placeholder="All brands")
     f_countries = st.multiselect("Markets", all_countries, default=[], placeholder="All markets")
+    f_verticals = st.multiselect("Vertical", all_verticals, default=[], placeholder="All verticals")
     f_rel = st.multiselect(
         "External reliability",
         REL_TIERS,
         default=[], placeholder="All tiers",
     )
+    f_opval = st.multiselect("Operator validation", OPVAL_STATES, default=[], placeholder="All states")
     f_actionable = st.toggle("Actionable cells only (whitespace + partial)", value=False)
+    f_footprint = st.toggle(
+        "Footprint accounts only", value=False,
+        help="Show only accounts with a researched external footprint or that Planet already serves "
+             f"({len(footprint_brands)} of {len(all_brands)}); hides single-site / service accounts "
+             "(a parking garage, a city) that have no external footprint to size. Nothing is deleted — just hidden.")
     st.divider()
 
     st.subheader("Pipeline status")
@@ -515,17 +583,33 @@ with st.sidebar:
 
 
 def flt_brand(df: pd.DataFrame) -> pd.DataFrame:
-    return df[df["BRAND"].isin(f_brands)] if f_brands else df
+    d = df
+    if f_brands and "BRAND" in d.columns:
+        d = d[d["BRAND"].isin(f_brands)]
+    if f_footprint and "BRAND" in d.columns:
+        d = d[d["BRAND"].astype(str).isin(footprint_brands)]
+    if f_verticals and "VERTICAL" in d.columns:
+        d = d[d["VERTICAL"].isin(f_verticals)]
+    return d
 
 
 def flt_cell(df: pd.DataFrame) -> pd.DataFrame:
     d = df
-    if f_brands:
+    if f_brands and "BRAND" in d.columns:
         d = d[d["BRAND"].isin(f_brands)]
+    if f_footprint and "BRAND" in d.columns:
+        d = d[d["BRAND"].astype(str).isin(footprint_brands)]
     if f_countries and "COUNTRY" in d.columns:
         d = d[d["COUNTRY"].isin(f_countries)]
+    if f_verticals and "VERTICAL" in d.columns:
+        d = d[d["VERTICAL"].isin(f_verticals)]
     if f_rel and "EXTERNAL_RELIABILITY" in d.columns:
         d = d[d["EXTERNAL_RELIABILITY"].isin(f_rel)]
+    if f_opval:
+        for _vc in ("OPERATOR_VALIDATION_STATE", "VALIDATION_STATE"):
+            if _vc in d.columns:
+                d = d[d[_vc].isin(f_opval)]
+                break
     if f_actionable and "COVERAGE_STATE" in d.columns:
         d = d[d["COVERAGE_STATE"].isin(["WHITESPACE", "PARTIAL"])]
     return d
@@ -596,16 +680,17 @@ tabs = st.tabs([
     ":material/badge: Commercial coverage",
     ":material/hub: Operator portfolio",
     ":material/rocket_launch: Next best action",
-    ":material/balance: Method & reliability",
+    ":material/leaderboard: Top-10 explorer",
     ":material/verified: Data quality",
     ":material/description: Report generator",
     ":material/fact_check: Corroboration & confidence",
     ":material/filter_alt: Research funnel",
     ":material/handshake: Operating model & plays",
-    ":material/science: Evaluation",
+    ":material/checklist: Data completeness",
     ":material/verified_user: Operator intelligence",
+    ":material/table_view: Priority matrix",
+    ":material/groups: Operator roster",
 ])
-bs = bench_stats()
 # Warm-intro site floor in force when the NBA mart was built (09: FP_WARM_INTRO_MIN_SITES); None on older marts.
 wi_floor = (int(nba["WARM_INTRO_MIN_SITES"].dropna().iloc[0])
             if has(nba, "WARM_INTRO_MIN_SITES") and nba["WARM_INTRO_MIN_SITES"].notna().any() else None)
@@ -624,25 +709,10 @@ with panel(tabs[0], "Executive summary"):
         + (f". {share_of_gap(hi_val)} is HIGH-confidence" if share_of_gap(hi_val) else "")
         + f"; {intc(n_conflicted)} CONFLICTED cells ({eur(conflicted_val)}) need adjudication before quoting."
     )
-    if bs is None:
-        st.warning("option15 benchmark unavailable (BENCHMARK_OPT15 unreadable or empty) — "
-                   "the head-to-head reliability comparison is not shown rather than quoting stale numbers.")
-    else:
-        blowups = "; ".join(f"{b.title()} {c.title()} {intc(o)} vs our {intc(n)}" for b, c, o, n in bs["worst"])
-        st.markdown(
-            f"""
-            <div class="verdict">
-              <h4>Why this is more reliable than the previous (option15) run</h4>
-              On the {bs['n_both']} cells both methods sized, the <b>median difference is
-              {bs['median']*100:.1f}%</b> — they agree on typical cells. Where they diverge, option15 is
-              the one that is wrong: <b>{bs['echo_pct']*100:.0f}% of its "external" footprint
-              ({bs['echo']}/{bs['total']} cells) was Planet's own internal estimate echoed back</b>, plus
-              grain blow-ups ({blowups}). This pipeline never does either — it is measured-or-abstained,
-              citation-confirmed, grain-corrected and source-authority-weighted.
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+    st.caption(
+        "Every external figure below is citation-confirmed, grain-corrected and source-authority-weighted — "
+        "measured-or-abstained, never estimated. Each cell carries its own reliability tier (shown throughout)."
+    )
     st.write("")
 
     st.markdown("##### Brand priority — board with #1 market, golden relationship & next-best action")
@@ -702,7 +772,7 @@ with panel(tabs[0], "Executive summary"):
         fig.update_layout(**LAY, height=330, showlegend=False, margin=dict(l=0, r=0, t=10, b=0))
         st.plotly_chart(fig, width="stretch")
         st.caption("WHITESPACE = external presence, zero internal (pure opportunity). "
-                   "PARTIAL = under-served. SATURATED = served ≥ external. NO_EXTERNAL = abstained.")
+                   "PARTIAL = under-served. SATURATED = we serve ≥ the external estimate. NO_EXTERNAL = no usable external figure.")
     with cR:
         st.markdown("##### Top brands by illustrative gap value · coloured by evidence confidence")
         topg = flt_brand(nba).sort_values("GAP_VALUE_ILLUSTRATIVE_EUR", ascending=False).head(10).copy()
@@ -751,19 +821,53 @@ with panel(tabs[1], "Gap & whitespace"):
                       for r in top_cell.itertuples()) + ".")
     st.caption("Per-cell reconciliation of internal served stores vs the externally-sized market. "
                "Switch the metric to see gap, external market, served base, or penetration.")
-    metric = st.radio("Heatmap metric", ["Gap sites", "External sites", "Served stores", "Penetration %"],
+    hcmode = st.radio("Heatmap", ["Coverage state", "Gap sites", "External sites", "Served stores", "Penetration %"],
                       horizontal=True, label_visibility="collapsed")
-    colmap = {"Gap sites": ("GAP_SITES", "Reds"), "External sites": ("EXTERNAL_SITES", "Blues"),
-              "Served stores": ("SERVED_STORES", "Greens"), "Penetration %": ("PENETRATION_PCT", "RdYlGn")}
-    vcol, scale = colmap[metric]
-    piv = gap_f.pivot_table(index="BRAND", columns="COUNTRY", values=vcol, aggfunc="sum")
-    if piv.empty:
-        st.info("No cells match the current filters.")
+    if hcmode == "Coverage state":
+        code = {"WHITESPACE": 3, "PARTIAL": 2, "SATURATED": 1, "NO_EXTERNAL": 0}
+        hv = gap_f.copy()
+        hv["_C"] = hv["COVERAGE_STATE"].map(code).fillna(0)
+        rankb = (hv.assign(_A=hv["COVERAGE_STATE"].isin(["WHITESPACE", "PARTIAL"]).astype(int))
+                   .groupby("BRAND")["_A"].sum().sort_values(ascending=False))
+        nb = int(hv["BRAND"].nunique())
+        topn = st.slider("Brands shown (most actionable first)", 10, max(10, nb), min(40, nb), key="hm_state_n")
+        keepb = list(rankb.head(topn).index)
+        piv = hv[hv["BRAND"].isin(keepb)].pivot_table(index="BRAND", columns="COUNTRY", values="_C", aggfunc="max")
+        piv = piv.loc[[b for b in rankb.index if b in piv.index]]
+        if piv.empty:
+            st.info("No cells match the current filters.")
+        else:
+            cscale = [[0.0, GREY], [0.34, GREEN], [0.67, AMBER], [1.0, ACCENT]]
+            fig = px.imshow(piv, color_continuous_scale=cscale, aspect="auto", zmin=0, zmax=3,
+                            labels=dict(color="state"))
+            fig.update_layout(**LAY, height=max(320, 20 * len(piv)), margin=dict(l=0, r=0, t=10, b=0),
+                              coloraxis_colorbar=dict(title="State", tickvals=[0, 1, 2, 3],
+                                  ticktext=["No external", "Saturated", "Partial", "Whitespace"],
+                                  thickness=14, len=0.7))
+            st.plotly_chart(fig, width="stretch")
+            st.caption("Every cell is coloured. **Whitespace** (external presence, we serve none) = the opportunity; "
+                       "**grey** = brand not present in that market (no external footprint found).")
     else:
-        fig = px.imshow(piv, color_continuous_scale=scale, aspect="auto", labels=dict(color=metric))
-        fig.update_layout(**LAY, height=760, margin=dict(l=0, r=0, t=10, b=0),
-                          coloraxis_colorbar=dict(title=metric, thickness=14, len=0.7))
-        st.plotly_chart(fig, width="stretch")
+        colmap = {"Gap sites": ("GAP_SITES", "Reds"), "External sites": ("EXTERNAL_SITES", "Blues"),
+                  "Served stores": ("SERVED_STORES", "Greens"), "Penetration %": ("PENETRATION_PCT", "RdYlGn")}
+        vcol, scale = colmap[hcmode]
+        hv = gap_f.copy()
+        rankb = hv.groupby("BRAND")[vcol].sum().sort_values(ascending=False)
+        rankb = rankb[rankb > 0]
+        if not len(rankb):
+            st.info("No cells with this metric in view.")
+        else:
+            topn = st.slider("Brands shown (ranked by this metric)", 10, max(10, len(rankb)),
+                             min(40, len(rankb)), key="hm_num_n")
+            keepb = list(rankb.head(topn).index)
+            piv = hv[hv["BRAND"].isin(keepb)].pivot_table(index="BRAND", columns="COUNTRY", values=vcol, aggfunc="sum")
+            piv = piv.loc[[b for b in rankb.index if b in piv.index]]
+            fig = px.imshow(piv, color_continuous_scale=scale, aspect="auto", labels=dict(color=hcmode))
+            fig.update_layout(**LAY, height=max(320, 20 * len(piv)), margin=dict(l=0, r=0, t=10, b=0),
+                              coloraxis_colorbar=dict(title=hcmode, thickness=14, len=0.7))
+            st.plotly_chart(fig, width="stretch")
+            st.caption(f"Top {len(piv)} brands by {hcmode.lower()} (of {hv['BRAND'].nunique()} in view). "
+                       "Blank = brand not present in that market.")
 
     st.markdown(f"##### The {len(gap)}-cell grid — per-cell state, sizing, confidence and source authority")
     grid_show = gap_f[[c for c in ["BRAND", "COUNTRY", "SERVED_STORES", "EXTERNAL_SITES", "EXTERNAL_SITES_LOW",
@@ -816,34 +920,12 @@ with panel(tabs[2], "Country map"):
         if agg.empty:
             st.info("No cells match the current filters.")
         else:
-            _gj = load_geojson()
-            if _gj is None:
+            rgb = _RAMP.get(mscale, (49, 130, 206))
+            vmap = {r["CMAP"]: float(r[mcol]) for _, r in agg.iterrows() if pd.notna(r[mcol])}
+            deck = deck_choropleth(vmap, base_rgb=rgb, label=mopt.lower(), fmt=lambda v: f"{int(v):,}")
+            if deck is None:
                 st.info("Country geometry asset missing (world_countries.geo.json) — see the ranking at right.")
             else:
-                # SiS blocks plotly's geo subplot (CDN topojson) — render the choropleth with deck.gl.
-                vmap = {r["CMAP"]: float(r[mcol]) for _, r in agg.iterrows()}
-                _vv = [v for v in vmap.values() if v and v > 0]
-                hi = max(_vv) if _vv else 1.0
-                rgb = _RAMP.get(mscale, (66, 153, 225))
-                feats = []
-                for f in _gj["features"]:
-                    nm = (f.get("properties") or {}).get("name")
-                    v = vmap.get(nm)
-                    if v is None:
-                        fill, tip = [120, 120, 120, 12], f"{nm}: no data in view"
-                    else:
-                        t = max(0.0, min(1.0, v / hi)) if hi > 0 else 0.0
-                        fill, tip = [rgb[0], rgb[1], rgb[2], int(35 + 200 * t)], f"{nm}: {intc(v)} {mopt.lower()}"
-                    feats.append({"type": "Feature", "geometry": f["geometry"],
-                                  "properties": {"name": nm, "fill": fill, "tip": tip}})
-                layer = pdk.Layer("GeoJsonLayer", data={"type": "FeatureCollection", "features": feats},
-                                  stroked=True, filled=True, get_fill_color="properties.fill",
-                                  get_line_color="[255, 255, 255, 45]", line_width_min_pixels=0.5,
-                                  pickable=True, auto_highlight=True)
-                deck = pdk.Deck(layers=[layer], map_style=None,
-                                initial_view_state=pdk.ViewState(latitude=54.0, longitude=10.0, zoom=2.9, pitch=0),
-                                tooltip={"html": "<b>{tip}</b>",
-                                         "style": {"backgroundColor": "#1A202C", "color": "#E8EDF3", "fontSize": "12px"}})
                 st.pydeck_chart(deck, height=560)
     with cr:
         st.markdown("##### Country ranking")
@@ -866,8 +948,13 @@ with panel(tabs[2], "Country map"):
 # ═══════════════════════════════════════════════════════════════════════════════
 with panel(tabs[3], "Brand deep-dive"):
     st.subheader("Brand deep-dive")
-    bsel = st.selectbox("Brand", all_brands,
-                        index=all_brands.index(f_brands[0]) if f_brands else 0)
+    if f_brands:
+        _def_idx = all_brands.index(f_brands[0])
+    else:
+        _by_val = sow.sort_values("GAP_VALUE_ILLUSTRATIVE_EUR", ascending=False, na_position="last")
+        _default_brand = _by_val["BRAND"].iloc[0] if len(_by_val) else all_brands[0]
+        _def_idx = all_brands.index(_default_brand) if _default_brand in all_brands else 0
+    bsel = st.selectbox("Brand", all_brands, index=_def_idx)
     brow = sow[sow["BRAND"] == bsel].iloc[0]
     nrow = nba[nba["BRAND"] == bsel]
     nrow = nrow.iloc[0] if len(nrow) else None
@@ -889,46 +976,53 @@ with panel(tabs[3], "Brand deep-dive"):
     m[4].metric("Penetration", "—" if pd.isna(brow["PENETRATION_PCT"]) else f"{brow['PENETRATION_PCT']:.0f}%")
     m[5].metric("Illustrative gap value", eur(brow.get("GAP_VALUE_ILLUSTRATIVE_EUR")))
 
-    st.markdown("##### Market priority — composite (re-rankable by basis)")
-    st.caption("Transparent 0–100 blend per market: gap value 40% · unserved 20% · operator readiness 25% · "
-               "toehold 15%. Markets with no external market size are listed as 'not ranked' below — an "
-               "unsized market can never out-rank a sized gap. Source: V_CELL_PRIORITY.")
+    st.markdown("##### Market priority — all markets, re-rankable by basis")
+    st.caption("Every market this brand operates in, ranked. Priority (composite) is a transparent 0–100 blend: "
+               "gap value 40% · unserved 20% · operator readiness 25% · toehold 15%, and is 0 where there is no "
+               "gap (a market we already serve fully) — so a good operator alone can't out-rank a real gap. "
+               "Markets with no external market size show a blank composite and sort last. Source: V_CELL_PRIORITY.")
     if cpri is None or not len(cpri):
         st.caption("V_CELL_PRIORITY unavailable — run sql/operator_intel/07_unified_views.sql.")
     else:
         bpri = cpri[cpri["BRAND"] == bsel].copy()
-        pbasis = st.radio("Rank by", ["Composite", "Gap value (€)", "Unserved sites",
+        pbasis = st.radio("Rank by", ["Priority (composite)", "Gap value (€)", "Unserved sites",
                                       "Operator readiness", "Toehold (expand where we serve)"],
                           horizontal=True, key="intel_cpri_basis")
-        pcol = {"Composite": "COMPOSITE_PRIORITY", "Gap value (€)": "C_GAP_VALUE",
+        pcol = {"Priority (composite)": "COMPOSITE_PRIORITY", "Gap value (€)": "C_GAP_VALUE",
                 "Unserved sites": "C_UNSERVED", "Operator readiness": "C_OPERATOR",
                 "Toehold (expand where we serve)": "C_TOEHOLD"}[pbasis]
-        psized = bpri[bpri["SIZED"] == True].sort_values(pcol, ascending=False)  # noqa: E712
-        punsized = bpri[bpri["SIZED"] != True]
+        bpri = bpri.sort_values([pcol, "RANK_IN_BRAND"], ascending=[False, True], na_position="last")
+        n_sized = int(bpri["COMPOSITE_PRIORITY"].notna().sum())
+        if n_sized == 0:
+            st.info(f"No external market evidence (store counts or operators) was found for "
+                    f"**{str(bsel).title()}** in any market, so composite priority is blank. The table shows "
+                    "where Planet already serves this brand (internal coverage) — there is no sized cross-sell gap to rank.")
         st.dataframe(
-            psized[["COUNTRY", "COMPOSITE_PRIORITY", "C_GAP_VALUE", "C_UNSERVED", "C_OPERATOR", "C_TOEHOLD",
-                    "GAP_VALUE_EUR", "GAP_SITES", "PENETRATION_PCT", "COVERAGE_STATE",
-                    "OPERATOR_NAME", "OPERATOR_VALIDATION_STATE", "GAP_SOURCE_URL"]],
-            width="stretch", hide_index=True, height=340,
+            bpri[["COUNTRY", "COVERAGE_STATE", "SERVED_STORES", "EXTERNAL_SITES", "GAP_SITES", "GAP_VALUE_EUR",
+                  "PENETRATION_PCT", "COMPOSITE_PRIORITY", "C_GAP_VALUE", "C_UNSERVED", "C_OPERATOR", "C_TOEHOLD",
+                  "OPERATOR_NAME", "OPERATOR_VALIDATION_STATE", "GAP_SOURCE_URL"]],
+            width="stretch", hide_index=True, height=560,
             column_config={
                 "COUNTRY": "Market",
-                "COMPOSITE_PRIORITY": st.column_config.ProgressColumn("Composite", format="%.0f",
+                "COVERAGE_STATE": "State",
+                "SERVED_STORES": st.column_config.NumberColumn("We serve", format=NUM_FMT),
+                "EXTERNAL_SITES": st.column_config.NumberColumn("Market size", format=NUM_FMT),
+                "GAP_SITES": st.column_config.NumberColumn("Gap", format=NUM_FMT),
+                "GAP_VALUE_EUR": st.column_config.NumberColumn("Gap €", format=EUR_FMT),
+                "PENETRATION_PCT": st.column_config.NumberColumn("Pen %", format="%.0f%%"),
+                "COMPOSITE_PRIORITY": st.column_config.ProgressColumn("Priority", format="%.0f",
                                                                       min_value=0, max_value=100),
                 "C_GAP_VALUE": st.column_config.NumberColumn("Gap-val", format="%.2f"),
                 "C_UNSERVED": st.column_config.NumberColumn("Unserved", format="%.2f"),
                 "C_OPERATOR": st.column_config.NumberColumn("Operator", format="%.2f"),
                 "C_TOEHOLD": st.column_config.NumberColumn("Toehold", format="%.2f"),
-                "GAP_VALUE_EUR": st.column_config.NumberColumn("Gap €", format=EUR_FMT),
-                "GAP_SITES": st.column_config.NumberColumn("Gap", format=NUM_FMT),
-                "PENETRATION_PCT": st.column_config.NumberColumn("Pen %", format="%.0f%%"),
-                "COVERAGE_STATE": "State", "OPERATOR_NAME": "Operator (this market)",
+                "OPERATOR_NAME": "Operator (this market)",
                 "OPERATOR_VALIDATION_STATE": "Validation",
                 "GAP_SOURCE_URL": st.column_config.LinkColumn("Source", display_text="open"),
             },
         )
-        if len(punsized):
-            st.caption("Not ranked — no external market size (operator may be known, but we cannot size the "
-                       "opportunity): " + ", ".join(sorted(punsized["COUNTRY"].str.title())) + ".")
+        st.caption(f"All {len(bpri)} markets for {str(bsel).title()} — {n_sized} with a sized external "
+                   "opportunity (ranked first); the rest show internal coverage only.")
 
     if nrow is not None:
         st.markdown(
@@ -1052,7 +1146,14 @@ with panel(tabs[5], "Commercial coverage"):
     cc[1].metric("Ownership gaps", intc(len(gaps)))
     cc[2].metric("AEs active", intc(cdf["AE_OWNER"].nunique()))
     if len(gaps):
-        st.warning("Ownership gaps (opportunity but no AE): " + ", ".join(gaps["BRAND"].tolist()))
+        _gv = brand_gap.reindex(gaps["BRAND"]).fillna(0).sort_values(ascending=False)
+        _named = [f"{str(b).title()} ({eur(v)})" for b, v in _gv.head(8).items() if v > 0]
+        _unsized = int((_gv <= 0).sum())
+        st.warning(f"**{len(gaps)} ownership gaps** (opportunity, no AE owner). "
+                   + ("Highest illustrative gap value: " + ", ".join(_named) + ". " if _named else "")
+                   + (f"The other {_unsized} are single-site / service accounts with no sized external footprint. "
+                      if _unsized else "")
+                   + "Full list in the table below.")
 
     cl, cr = st.columns([3, 2])
     with cl:
@@ -1166,8 +1267,12 @@ with panel(tabs[7], "Next best action"):
                              "EVIDENCE_CONFIDENCE_BAND", "CONFLICTED_CELLS", "REV_PER_STORE_EUR", "RELIABILITY_TIER",
                              "LOW_SOURCE_CELLS", "TOP_CROSS_BRAND_OPERATOR", "TOP_PARENT_GROUP", "RECOMMENDED_ACTION",
                              "NBA_STATE"] if c in ndf.columns]
+        ndisp = ndf[ncols].copy()
+        for _c in ("TOP_CROSS_BRAND_OPERATOR", "TOP_PARENT_GROUP"):
+            if _c in ndisp.columns:
+                ndisp[_c] = ndisp[_c].fillna("—")
         st.dataframe(
-            tint(ndf[ncols]),
+            tint(ndisp),
             width="stretch", hide_index=True, height=520,
             column_config={
                 "PRIORITY_RANK": st.column_config.NumberColumn("#", format=NUM_FMT), "BRAND": "Brand",
@@ -1247,81 +1352,94 @@ with panel(tabs[7], "Next best action"):
         st.caption("No AE feedback captured yet.")
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# 9 · METHOD & RELIABILITY BENCHMARK
+# 9 · TOP-10 EXPLORER — priority countries per brand / brands per market (mapped)
 # ═══════════════════════════════════════════════════════════════════════════════
-with panel(tabs[8], "Method & reliability"):
-    st.subheader("Method & reliability — head-to-head vs option15")
-    bench = load_benchmark()
-    mix = load_opt15_mix()
-    both = bench.dropna(subset=["OPT15_SITES", "NEW_SITES"]).copy()
-    both = both[(both["OPT15_SITES"] > 0) & (both["NEW_SITES"] > 0)]
-    both["MX"] = both[["OPT15_SITES", "NEW_SITES"]].max(axis=1)
-    both["RELDIFF"] = (both["NEW_SITES"] - both["OPT15_SITES"]).abs() / both["MX"]
-    median_rel = both["RELDIFF"].median()
-    agree25 = (both["RELDIFF"] <= 0.25).mean()
-    diverge50 = int((both["RELDIFF"] > 0.5).sum())
-    echo = int((mix.loc[mix["SOURCE_WINNER"] == "PLANET_ESTIMATE", "N"].sum())) if len(mix) else 0
-    echo_pct = echo / mix["N"].sum() if len(mix) and mix["N"].sum() else 0
-    if len(both):
-        so_what(f"On the {len(both)} cells both methods sized the median difference is {median_rel*100:.1f}%; "
-                f"{diverge50} cells diverge by more than 50%, and {echo_pct*100:.0f}% of option15's cells were "
-                "Planet's own estimate echoed back as external.")
+with panel(tabs[8], "Top-10 explorer"):
+    st.subheader("Top-10 explorer — priority countries per brand & priority brands per market")
+    st.caption("The highest-priority cells, mapped. Priority = opportunity (gap value 40% · unserved 20% · "
+               "operator readiness 25% · toehold 15%, and 0 where a market has no gap). Re-rank by any basis. "
+               "Source: V_CELL_PRIORITY.")
+    if cpri is None or not len(cpri):
+        st.info("V_CELL_PRIORITY unavailable — run sql/operator_intel/07_unified_views.sql.")
+    else:
+        cp = flt_cell(cpri)
+        cp = cp if len(cp) else cpri
+        ec = st.columns([1.6, 1.3, 1.0])
+        emode = ec[0].radio("View", ["Brand → top countries", "Market → top brands"], key="tue_mode")
+        EB = {"Priority (composite)": "COMPOSITE_PRIORITY", "Gap value (€)": "GAP_VALUE_EUR",
+              "Unserved sites": "GAP_SITES"}
+        basis_label = ec[1].selectbox("Rank by", list(EB), key="tue_basis")
+        ebasis = EB[basis_label]
+        etopn = int(ec[2].slider("Top", 5, 20, 10, key="tue_topn"))
+        _fmt = (lambda v: f"€{v:,.0f}") if ebasis == "GAP_VALUE_EUR" else (lambda v: f"{v:,.0f}")
 
-    m = st.columns(5)
-    m[0].metric("Cells both sized", intc(len(both)))
-    m[1].metric("Median difference", f"{median_rel*100:.1f}%", help="Lower = closer agreement.")
-    m[2].metric("Agree within 25%", f"{agree25*100:.0f}%")
-    m[3].metric("Diverge >50%", intc(diverge50), help="Driven by option15 defects below.")
-    m[4].metric("option15 internal-echo", f"{echo_pct*100:.0f}%",
-                help=f"{echo} of option15's cells were PLANET_ESTIMATE (internal), not external.")
-
-    cl, cr = st.columns([3, 2])
-    with cl:
-        st.markdown("##### option15 vs new — per cell (log scale)")
-        sc = both.copy()
-        sc["divergent"] = sc["RELDIFF"].apply(lambda r: "diverges >50%" if r > 0.5 else "agrees")
-        fig = px.scatter(sc, x="OPT15_SITES", y="NEW_SITES", color="divergent",
-                         color_discrete_map={"agrees": TEAL, "diverges >50%": RED},
-                         hover_data=["BRAND", "COUNTRY", "SOURCE_WINNER", "SOURCE_TIER"], log_x=True, log_y=True)
-        lim = [1, max(both["OPT15_SITES"].max(), both["NEW_SITES"].max()) * 1.2]
-        fig.add_trace(go.Scatter(x=lim, y=lim, mode="lines", line=dict(dash="dash", color=MUTED),
-                                 name="y = x", hoverinfo="skip"))
-        fig.update_layout(**LAY, height=440, margin=dict(l=0, r=0, t=10, b=0), legend_title="",
-                          xaxis_title="option15 sites", yaxis_title="new method sites")
-        st.plotly_chart(fig, width="stretch")
-    with cr:
-        st.markdown("##### option15 source mix")
-        fig = px.pie(mix, names="SOURCE_WINNER", values="N", hole=0.55,
-                     color_discrete_sequence=[AMBER, RED, ACCENT, TEAL, PURPLE])
-        fig.update_traces(textinfo="label+percent", textposition="inside")
-        fig.update_layout(**LAY, height=300, showlegend=False, margin=dict(l=0, r=0, t=10, b=0))
-        st.plotly_chart(fig, width="stretch")
-        st.caption("PLANET_ESTIMATE = Planet's own internal number echoed back as 'external' — "
-                   "the core reliability defect this pipeline removes.")
-
-    st.markdown("##### Largest divergences — where option15 is unreliable")
-    big = both.sort_values("RELDIFF", ascending=False).head(15)[
-        ["BRAND", "COUNTRY", "OPT15_SITES", "NEW_SITES", "SOURCE_WINNER", "SOURCE_TIER", "EXTERNAL_RELIABILITY"]]
-    st.dataframe(
-        tint(big), width="stretch", hide_index=True,
-        column_config={
-            "BRAND": "Brand", "COUNTRY": "Market",
-            "OPT15_SITES": st.column_config.NumberColumn("option15", format=NUM_FMT),
-            "NEW_SITES": st.column_config.NumberColumn("new", format=NUM_FMT),
-            "SOURCE_WINNER": "option15 source", "SOURCE_TIER": "new tier", "EXTERNAL_RELIABILITY": "new reliability",
-        },
-    )
-    dl(big, "Export largest divergences", "footprint_benchmark_divergences.csv", src="BENCHMARK_OPT15")
-
-    st.markdown("##### Source-authority distribution (new method)")
-    rel_cnt = (gap.dropna(subset=["EXTERNAL_RELIABILITY"]).groupby("EXTERNAL_RELIABILITY")
-               .size().reset_index(name="n"))
-    fig = px.bar(rel_cnt, x="EXTERNAL_RELIABILITY", y="n", color="EXTERNAL_RELIABILITY",
-                 color_discrete_map=REL_COLOR, category_orders={"EXTERNAL_RELIABILITY": REL_TIERS})
-    fig.update_layout(**LAY, height=300, showlegend=False, margin=dict(l=0, r=0, t=10, b=0),
-                      xaxis_title="", yaxis_title="cells")
-    st.plotly_chart(fig, width="stretch")
-    dl(bench, "Export full benchmark (option15 vs new)", "footprint_benchmark_vs_opt15.csv", src="BENCHMARK_OPT15")
+        if emode.startswith("Brand"):
+            brs = sorted(cp["BRAND"].dropna().astype(str).unique())
+            pick = st.selectbox("Brand", brs, key="tue_brand", format_func=lambda s: s.title())
+            sub = cp[cp["BRAND"].astype(str) == pick].copy()
+            sub = sub[sub[ebasis].notna() & (sub[ebasis] > 0)].sort_values(ebasis, ascending=False).head(etopn)
+            if not len(sub):
+                st.info(f"{pick.title()} has no sized opportunity markets on this basis.")
+            else:
+                sub["_CMAP"] = titlecountry(sub["COUNTRY"])
+                vmap = dict(zip(sub["_CMAP"], sub[ebasis].astype(float)))
+                lo, co = st.columns([3, 2])
+                with lo:
+                    deck = deck_choropleth(vmap, base_rgb=(49, 130, 206),
+                                           label=("gap €" if ebasis == "GAP_VALUE_EUR" else "value"), fmt=_fmt)
+                    if deck is not None:
+                        st.pydeck_chart(deck, height=460)
+                    else:
+                        st.info("Country geometry asset missing.")
+                with co:
+                    show = sub[["COUNTRY", "COMPOSITE_PRIORITY", "GAP_VALUE_EUR", "GAP_SITES",
+                                "COVERAGE_STATE", "OPERATOR_NAME"]].copy()
+                    show["COUNTRY"] = titlecountry(show["COUNTRY"])
+                    st.dataframe(show, width="stretch", hide_index=True, height=460, column_config={
+                        "COUNTRY": "Market",
+                        "COMPOSITE_PRIORITY": st.column_config.ProgressColumn("Priority", format="%.0f",
+                                                                              min_value=0, max_value=100),
+                        "GAP_VALUE_EUR": st.column_config.NumberColumn("Gap €", format=EUR_FMT),
+                        "GAP_SITES": st.column_config.NumberColumn("Gap", format=NUM_FMT),
+                        "COVERAGE_STATE": "State", "OPERATOR_NAME": "Operator"})
+                st.caption(f"{pick.title()}'s top {len(sub)} markets by {basis_label.lower()}. "
+                           "Darker = higher priority; grey markets are outside the top list or have no gap.")
+                dl(sub, "Export this ranking", "footprint_top_countries.csv", src="V_CELL_PRIORITY")
+        else:
+            cos = sorted(cp["COUNTRY"].dropna().astype(str).unique())
+            pick = st.selectbox("Market", cos, key="tue_country", format_func=lambda s: s.title())
+            sub = cp[cp["COUNTRY"].astype(str) == pick].copy()
+            sub = sub[sub[ebasis].notna() & (sub[ebasis] > 0)].sort_values(ebasis, ascending=False).head(etopn)
+            lo, co = st.columns([2, 3])
+            with lo:
+                deck = deck_choropleth({titlecountry(pd.Series([pick])).iloc[0]: 1.0}, base_rgb=(72, 187, 120),
+                                       label="(selected market)", fmt=lambda v: "")
+                if deck is not None:
+                    st.pydeck_chart(deck, height=440)
+            with co:
+                if not len(sub):
+                    st.info(f"No sized opportunity brands in {pick.title()} on this basis.")
+                else:
+                    bar = sub.copy()
+                    bar["BRAND"] = bar["BRAND"].astype(str).str.title()
+                    fig = px.bar(bar.iloc[::-1], x=ebasis, y="BRAND", orientation="h", color=ebasis,
+                                 color_continuous_scale="Tealgrn")
+                    fig.update_layout(**LAY, height=440, coloraxis_showscale=False,
+                                      margin=dict(l=0, r=0, t=10, b=0), xaxis_title=basis_label, yaxis_title="")
+                    st.plotly_chart(fig, width="stretch")
+            if len(sub):
+                show = sub[["BRAND", "VERTICAL", "COMPOSITE_PRIORITY", "GAP_VALUE_EUR", "GAP_SITES",
+                            "COVERAGE_STATE", "OPERATOR_NAME"]].copy()
+                show["BRAND"] = show["BRAND"].astype(str).str.title()
+                st.dataframe(show, width="stretch", hide_index=True, column_config={
+                    "BRAND": "Brand", "VERTICAL": "Vertical",
+                    "COMPOSITE_PRIORITY": st.column_config.ProgressColumn("Priority", format="%.0f",
+                                                                          min_value=0, max_value=100),
+                    "GAP_VALUE_EUR": st.column_config.NumberColumn("Gap €", format=EUR_FMT),
+                    "GAP_SITES": st.column_config.NumberColumn("Gap", format=NUM_FMT),
+                    "COVERAGE_STATE": "State", "OPERATOR_NAME": "Operator"})
+                st.caption(f"Top {len(sub)} brands to win in {pick.title()} by {basis_label.lower()} (RANK_IN_COUNTRY).")
+                dl(sub, "Export this ranking", "footprint_top_brands.csv", src="V_CELL_PRIORITY")
 
 
 def health_checks() -> pd.DataFrame:
@@ -1363,8 +1481,6 @@ def health_checks() -> pd.DataFrame:
         chk("AE feedback applied to the ranking", "WARN" if pending else "PASS",
             f"{intc(fb_n)} verdict row(s); AE_FEEDBACK last changed {as_of('AE_FEEDBACK')}"
             + (" — newer than the marts: it re-ranks on the next refresh" if pending else ""))
-    chk("option15 benchmark readable", "PASS" if bs is not None else "WARN",
-        f"{bs['n_both']} cells both sized" if bs is not None else "BENCHMARK_OPT15 unreadable or empty")
     cf = gap[gap["EXTERNAL_RELIABILITY"] == "CONFLICTED"]
     chk("CONFLICTED cells", "INFO", f"{len(cf)} of {int(sized.sum())} sized cells "
         f"({eur(cf['GAP_VALUE_ILLUSTRATIVE_EUR'].sum())}) — independent sources disagree")
@@ -1513,14 +1629,6 @@ with panel(tabs[10], "Report generator"):
         + (f", {eur(hi_val)} HIGH-confidence" if hi_val is not None else "")
         + f"; {n_conflicted} CONFLICTED cells ({eur(conflicted_val)}) need adjudication before quoting.",
         "",
-        "## Reliability vs previous (option15) run",
-        *([f"- On the {bs['n_both']} cells both methods sized, median difference = {bs['median']*100:.1f}%; "
-           f"{bs['agree25']*100:.0f}% agree within 25%.",
-           f"- {bs['echo_pct']*100:.0f}% of option15's 'external' footprint ({bs['echo']}/{bs['total']} cells) "
-           "was Planet's own internal estimate echoed back; this pipeline is measured-or-abstained, "
-           "citation-confirmed, grain-corrected and source-authority-weighted."]
-          if bs is not None else ["- option15 benchmark unavailable — comparison omitted (no stale figures quoted)."]),
-        "",
         "## Top 10 next-best-actions",
     ]
     for _, r in topn.iterrows():
@@ -1556,7 +1664,6 @@ with panel(tabs[10], "Report generator"):
         dl(sow, "Share-of-wallet (CSV)", "footprint_sow.csv", src="MART_BRAND_SOW")
         dl(gap, f"Full {len(gap)}-cell grid (CSV)", "footprint_grid_full.csv", src="MART_GAP_CELL")
         dl(ops, "Operators (CSV)", "footprint_operators_full.csv", src="MART_OPERATOR_OPPORTUNITIES")
-        dl(load_benchmark(), "Benchmark vs option15 (CSV)", "footprint_benchmark.csv", src="BENCHMARK_OPT15")
         st.caption("PDF export: print this tab to PDF from the browser, or deploy to "
                    "Streamlit-in-Snowflake for server-side signed PDFs.")
 
@@ -1789,7 +1896,10 @@ with panel(tabs[13], "Operating model & plays"):
                              "OPERATOR_BRAND_COUNT", "GAP_VALUE_ILLUSTRATIVE_EUR", "EVIDENCE_CONFIDENCE_BAND",
                              "RECOMMENDED_ACTION"]
                  if c in n_f.columns]
-        board = n_f.sort_values("PRIORITY_RANK")[pcols]
+        board = n_f.sort_values("PRIORITY_RANK")[pcols].copy()
+        for _c in ("TOP_PARENT_GROUP", "TOP_CROSS_BRAND_OPERATOR"):
+            if _c in board.columns:
+                board[_c] = board[_c].fillna("—")
         st.dataframe(tint(board), width="stretch", hide_index=True, height=380,
                      column_config={
                          "PRIORITY_RANK": st.column_config.NumberColumn("#", format=NUM_FMT),
@@ -1862,71 +1972,103 @@ with panel(tabs[13], "Operating model & plays"):
             dl(pg, "Export parent-group rollup", "footprint_parent_group_rollup.csv", src="MART_NEXT_BEST_ACTION")
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# 15 · EVALUATION
+# 15 · DATA COMPLETENESS & TRUST
 # ═══════════════════════════════════════════════════════════════════════════════
-with panel(tabs[14], "Evaluation"):
-    st.subheader("Evaluation — accuracy against a filing-backed gold set")
-    gold, gsrc = load_gold()
-    if gold is None or not len(gold):
-        st.info("No gold labels available (GOLD_EVAL_LABELS not built and the seed CSV is not deployed) — "
-                "metrics are not shown rather than estimated.")
+with panel(tabs[14], "Data completeness"):
+    st.subheader("Data completeness & trust — every cell researched, every figure cited")
+    st.caption("How complete and how trustworthy the externally-grounded layer is. Nothing is estimated: a cell is "
+               "sized only from citation-gated SerpApi evidence; where none was found it is honestly marked "
+               "NO_EXTERNAL rather than guessed.")
+    gcur = gap_f if len(gap_f) else gap
+    n_cells = len(gcur); n_brands = gcur["BRAND"].nunique(); n_mkts = gcur["COUNTRY"].nunique()
+    sized = gcur["EXTERNAL_SITES"].notna()
+    srcless = (int((sized & (gcur["SOURCE_URL"].isna() | (gcur["SOURCE_URL"].astype(str).str.strip() == ""))).sum())
+               if "SOURCE_URL" in gcur.columns else 0)
+    trusted = int(gcur["EXTERNAL_RELIABILITY"].isin(["HIGH_AUTHORITY", "CORROBORATED"]).sum())
+    so_what(f"{n_brands} brands × {n_mkts} markets = {intc(n_cells)} cells; {intc(int(sized.sum()))} carry citation-gated "
+            f"external evidence, {intc(srcless)} are sourceless (must be 0), {intc(trusted)} are trusted "
+            "(high-authority or corroborated).")
+    k = st.columns(5)
+    k[0].metric("Brands × markets", f"{n_brands} × {n_mkts}")
+    k[1].metric("Cells", intc(n_cells))
+    k[2].metric("With external evidence", intc(int(sized.sum())))
+    k[3].metric("Sourceless (uncited)", intc(srcless),
+                help="Must be 0 — the pipeline cannot publish a figure without a citation.")
+    k[4].metric("Trusted cells", intc(trusted), help="HIGH_AUTHORITY + CORROBORATED")
+    cc1, cc2 = st.columns(2)
+    with cc1:
+        st.markdown("##### Coverage composition")
+        cov_comp = gcur["COVERAGE_STATE"].value_counts().reset_index()
+        cov_comp.columns = ["COVERAGE_STATE", "CELLS"]
+        fig = px.bar(cov_comp, x="CELLS", y="COVERAGE_STATE", orientation="h", color="COVERAGE_STATE",
+                     color_discrete_map={"WHITESPACE": ACCENT, "PARTIAL": AMBER, "SATURATED": GREEN, "NO_EXTERNAL": GREY})
+        fig.update_layout(**LAY, height=300, showlegend=False, margin=dict(l=0, r=0, t=10, b=0),
+                          xaxis_title="cells", yaxis_title="")
+        st.plotly_chart(fig, width="stretch")
+        st.caption("NO_EXTERNAL = no usable external figure for the cell (none found, abstained, or a cited "
+                   "found-zero presence). Figures our plausibility guard rejected are quarantined below — never shown as gaps.")
+    with cc2:
+        st.markdown("##### Source-authority distribution")
+        rel = (gcur.dropna(subset=["EXTERNAL_RELIABILITY"]).groupby("EXTERNAL_RELIABILITY")
+               .size().reset_index(name="n"))
+        fig = px.bar(rel, x="EXTERNAL_RELIABILITY", y="n", color="EXTERNAL_RELIABILITY",
+                     color_discrete_map=REL_COLOR, category_orders={"EXTERNAL_RELIABILITY": REL_TIERS})
+        fig.update_layout(**LAY, height=300, showlegend=False, margin=dict(l=0, r=0, t=10, b=0),
+                          xaxis_title="", yaxis_title="cells")
+        st.plotly_chart(fig, width="stretch")
+        st.caption("Weak sources are flagged LOW_SOURCE_REVIEW / CONFLICTED, never silently trusted.")
+    st.markdown("##### Evidence provenance")
+    st.caption(f"{len(evidence):,} citation-gated facts underpin the sized cells; every published figure carries a "
+               "source URL and an as-of year. Cells with no citation never reach the gold layer.")
+    prov("MART_GAP_CELL", "INT_EXTERNAL_FOOTPRINT", "FACT_EXTERNAL_EVIDENCE")
+
+    st.divider()
+    st.markdown("##### Re-research worklist & data-quality quarantine")
+    st.caption("Prioritised list fed to the n8n footprint workflow (also lives in Snowflake as "
+               "V_EXTERNAL_NEEDS_REVIEW, ordered by priority_rank). **Material** cells carry real gap value on "
+               "thin evidence — re-running them can move the number. **Hygiene** cells (quarantined / saturated) "
+               "are shown honestly but carry €0, so re-running them changes no headline figure.")
+    if nr is None or not len(nr):
+        st.caption("V_EXTERNAL_NEEDS_REVIEW unavailable or empty — run sql/operator_intel/07_unified_views.sql.")
     else:
-        res, cells = score_vs_gold(gold, external, "EXTERNAL_SITES")
-        so_what(f"Against {res['n_gold']} filing-backed gold cells: precision {pct(res['precision'])}, recall "
-                f"{pct(res['recall'])} ({res['n_sized']} sized) — calibration stays off until ≥100 scored pairs, so "
-                "treat confidence bands as a heuristic ranking, not a probability.")
-        ci = lambda c: "" if c is None else f"95% CI {c[0]*100:.0f}–{c[1]*100:.0f}%"
-        k5 = st.columns(5)
-        k5[0].metric("Gold cells", intc(res["n_gold"]), help=f"Source: {gsrc}")
-        k5[1].metric("Precision (±15%, floor 1)", pct(res["precision"]), help=ci(res["precision_ci"]))
-        k5[2].metric("Recall", pct(res["recall"]), help=ci(res["recall_ci"]))
-        k5[3].metric("MAE (sites)", "—" if res["mae"] is None else f"{res['mae']:.1f}")
-        k5[4].metric("Median abs % error", pct(res["median_ape"]))
-        st.caption(f"Gold source: {gsrc} · {gold['BRAND'].nunique()} brands · labels are agent-curated from primary "
-                   "filings (pending human review), never from the pipeline or option15. Precision = matched / gold "
-                   "cells we sized; recall = matched / all gold cells. Canonical run: python -m footprint_intel eval.")
-        try:
-            bres, _ = score_vs_gold(gold, load_benchmark(), "OPT15_SITES")
-        except Exception:
-            bres = None
-        cmp = pd.DataFrame([{"method": "new pipeline", "precision": res["precision"], "recall": res["recall"],
-                             "mae": res["mae"], "sized": res["n_sized"]}]
-                           + ([{"method": "option15", "precision": bres["precision"], "recall": bres["recall"],
-                                "mae": bres["mae"], "sized": bres["n_sized"]}] if bres else []))
-        cl, cr = st.columns(2)
-        with cl:
-            st.markdown("##### New pipeline vs option15 on the same gold cells")
-            st.dataframe(cmp, width="stretch", hide_index=True, column_config={
-                "precision": st.column_config.NumberColumn("Precision", format="percent"),
-                "recall": st.column_config.NumberColumn("Recall", format="percent"),
-                "mae": st.column_config.NumberColumn("MAE", format="%.1f")})
-            dl(cmp, "Export method comparison", "footprint_eval_comparison.csv", src="GOLD_EVAL_LABELS")
-        with cr:
-            st.markdown("##### Accuracy by confidence band (calibration check)")
-            sz = cells[cells["STATUS"] != "NOT_SIZED"]
-            if "CONFIDENCE_BAND" in sz.columns and len(sz):
-                ab = (sz.assign(hit=sz["STATUS"] == "MATCH").groupby("CONFIDENCE_BAND")
-                      .agg(cells=("hit", "size"), accuracy=("hit", "mean")).reindex(["HIGH", "MEDIUM", "LOW"])
-                      .rename_axis("CONFIDENCE_BAND").dropna(how="all").reset_index())
-                fig = px.bar(ab, x="CONFIDENCE_BAND", y="accuracy", color="CONFIDENCE_BAND", text="cells",
-                             color_discrete_map=BAND_COLOR, range_y=[0, 1])
-                fig.update_layout(**LAY, height=260, showlegend=False, margin=dict(l=0, r=0, t=10, b=0),
-                                  xaxis_title="", yaxis_title="match rate", yaxis_tickformat=".0%")
-                st.plotly_chart(fig, width="stretch")
-                st.caption("Bar label = scored cells. A trustworthy band ordering is monotone: HIGH ≥ MEDIUM ≥ LOW.")
-            else:
-                st.caption("confidence_band is not in INT_EXTERNAL_FOOTPRINT yet — " + NOT_BUILT)
-        n_pairs = res["n_sized"]
-        st.caption(f"Calibration (isotonic / Platt) is inert: {n_pairs} scoreable gold pairs; it switches on at ≥100 "
-                   "pairs with ≥15 per outcome class. Until then confidence_score stays a transparent heuristic.")
-        st.markdown("##### Per-cell evaluation detail")
-        det = [c for c in ["BRAND", "COUNTRY", "GOLD", "PRED", "ABS_ERR", "STATUS", "EXTERNAL_RELIABILITY",
-                           "CONFIDENCE_BAND", "AS_OF", "SOURCE_URL"] if c in cells.columns]
-        st.dataframe(tint(cells[det].sort_values(["STATUS", "BRAND"])), width="stretch", hide_index=True, height=320,
-                     column_config={"SOURCE_URL": st.column_config.LinkColumn("Gold source", display_text="open"),
-                                    "PRED": st.column_config.NumberColumn("Pipeline", format=NUM_FMT),
-                                    "GOLD": st.column_config.NumberColumn("Gold", format=NUM_FMT)})
-        dl(cells, "Export evaluation detail", "footprint_eval_detail.csv", src="INT_EXTERNAL_FOOTPRINT")
+        _why_lab = {"A_CONFLICTED": "Sources disagree — re-run to break tie",
+                    "B_LOW_CONF": "Low confidence — re-run to firm up",
+                    "C_MEDIUM_SINGLE": "Single non-authoritative source",
+                    "D_HIGH_SINGLE": "Single authoritative source"}
+        _lab = {"QUARANTINED_ABOVE_CEILING": "Implausible figure (quarantined, €0)",
+                "QUARANTINED_UNRESOLVED": "Had facts, none publishable (€0)",
+                "LARGE_UNVERIFIED": "Large external-only, unverified (€0)",
+                "UNDERCOUNT_SUSPECT": "Served > external, saturated (€0)"}
+        _mat = nr[nr["REVIEW_REASON"] == "THIN_EVIDENCE_MATERIAL"]
+        _gap_mat = float(pd.to_numeric(_mat["GAP_EUR"], errors="coerce").fillna(0).sum())
+        qk = st.columns(4)
+        qk[0].metric("Material re-research cells", intc(len(_mat)),
+                     help="Carry real gap value but rest on thin evidence. Re-run these first — they can move the number.")
+        qk[1].metric("Gap € at stake", f"€{int(round(_gap_mat)):,}",
+                     help="Illustrative gap value sitting on the thin-evidence cells.")
+        qk[2].metric("Sources conflict (do first)", intc(int((_mat["WHY_THIN"] == "A_CONFLICTED").sum())),
+                     help="Two or more sources disagree on the external figure — top priority to break the tie.")
+        qk[3].metric("Hygiene cells (€0)", intc(int((nr["REVIEW_REASON"] != "THIN_EVIDENCE_MATERIAL").sum())),
+                     help="Quarantined / saturated. Honest to surface, but re-running them changes no headline number.")
+        show = nr.copy()
+        show["REVIEW"] = show.apply(
+            lambda r: _why_lab.get(r["WHY_THIN"], r["WHY_THIN"])
+            if r["REVIEW_REASON"] == "THIN_EVIDENCE_MATERIAL"
+            else _lab.get(r["REVIEW_REASON"], r["REVIEW_REASON"]), axis=1)
+        st.dataframe(
+            show[["PRIORITY_RANK", "BRAND", "VERTICAL", "COUNTRY", "REVIEW", "GAP_EUR",
+                  "FLAGGED_VALUE", "SERVED_STORES", "EXTERNAL_SITES", "TOP_SOURCE_URL"]],
+            width="stretch", hide_index=True, height=360,
+            column_config={
+                "PRIORITY_RANK": st.column_config.NumberColumn("#", format="%d"),
+                "BRAND": "Brand", "VERTICAL": "Vertical", "COUNTRY": "Market", "REVIEW": "Why flagged",
+                "GAP_EUR": st.column_config.NumberColumn("Gap € at stake", format=EUR_FMT),
+                "FLAGGED_VALUE": st.column_config.NumberColumn("Flagged figure", format=NUM_FMT),
+                "SERVED_STORES": st.column_config.NumberColumn("We serve", format=NUM_FMT),
+                "EXTERNAL_SITES": st.column_config.NumberColumn("External", format=NUM_FMT),
+                "TOP_SOURCE_URL": st.column_config.LinkColumn("Source", display_text="open"),
+            })
+        dl(show, "Export re-research worklist", "footprint_needs_review.csv", src="V_EXTERNAL_NEEDS_REVIEW")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 16 · OPERATOR INTELLIGENCE (golden external)
@@ -2010,44 +2152,44 @@ with panel(tabs[15], "Operator intelligence"):
 
         # ── advanced marketing: operator networks, warm-intro map, hierarchy, ICP playbook ──
         st.divider()
-        st.markdown("##### Operator networks & warm-intro map")
-        with isolate("Warm-intro map"):
-            if net_canon is None or not len(net_canon):
-                st.info("Operator network view (V_OPERATOR_NETWORK_CANON) unavailable.")
+        st.markdown("##### Operator networks & warm-intro routes")
+        st.info("**How to read this.** A *warm intro* = an operator group Planet **already works with** (we serve some "
+                "of its sites) that **also runs a brand we don't yet serve**. Ask that group to introduce us to the gap "
+                "brand — a warm route, not a cold call. The table lists those routes (most valuable first); the map "
+                "shows which markets hold the most reachable opportunity.", icon=":material/lightbulb:")
+        with isolate("Warm-intro routes"):
+            fl = flow.copy() if (flow is not None and len(flow)) else pd.DataFrame()
+            if f_brands and len(fl):
+                fl = fl[fl["BRAND"].isin(f_brands)]
+            if f_countries and len(fl):
+                fl = fl[fl["DST_COUNTRY"].isin(f_countries)]
+            if not len(fl):
+                st.info("No warm-intro routes for the current filters (V_WARMINTRO_FLOW).")
             else:
-                cf = MV.country_footprint(net_canon)
-                ar = MV.warmintro_arcs(flow) if (flow is not None and len(flow)) else pd.DataFrame()
-                layers = []
-                if len(cf):
-                    cf = cf.copy()
-                    cf["RADIUS"] = (30000 + 6000 * np.sqrt(pd.to_numeric(cf["SERVED_SITES"], errors="coerce").fillna(0).clip(lower=0))).astype(float)
-                    cf["TIP"] = (cf["COUNTRY_T"] + ": " + cf["GROUPS"].astype(int).astype(str)
-                                 + " operator groups · " + cf["SERVED_SITES"].astype(int).astype(str) + " served sites")
-                    layers.append(pdk.Layer("ScatterplotLayer", data=cf, get_position="[LON, LAT]",
-                        get_radius="RADIUS", radius_min_pixels=4, radius_max_pixels=42,
-                        get_fill_color="[66, 153, 225, 55]", get_line_color="[66, 153, 225, 200]",
-                        line_width_min_pixels=1, stroked=True, filled=True, pickable=True))
-                if len(ar):
-                    ar = ar.copy()
-                    ar["TIP"] = ar["LABEL"] + " · gap €" + pd.to_numeric(ar["GAP_VALUE_EUR"], errors="coerce").fillna(0).astype(int).astype(str)
-                    layers.append(pdk.Layer("ArcLayer", data=ar,
-                        get_source_position="[SRC_LON, SRC_LAT]", get_target_position="[DST_LON, DST_LAT]",
-                        get_source_color="COLOR", get_target_color="COLOR", get_width="WIDTH",
-                        width_min_pixels=1, pickable=True, auto_highlight=True))
-                if layers:
-                    _gj = load_geojson()
-                    base = ([pdk.Layer("GeoJsonLayer", data=_gj, stroked=True, filled=True,
-                                       get_fill_color="[255, 255, 255, 8]", get_line_color="[255, 255, 255, 45]",
-                                       line_width_min_pixels=0.5, pickable=False)] if _gj else [])
-                    deck = pdk.Deck(layers=base + layers,
-                        initial_view_state=pdk.ViewState(latitude=52.0, longitude=8.0, zoom=3.1, pitch=40),
-                        map_style=None,
-                        tooltip={"html": "<b>{TIP}</b>", "style": {"backgroundColor": "#1A202C", "color": "#E8EDF3", "fontSize": "12px"}})
-                    st.pydeck_chart(deck, height=520)
-                    st.caption("Blue circle = operator footprint we already serve (size = served sites). Arc = a group we "
-                               "serve that also runs a gap brand elsewhere — amber if it spans ≥2 Planet brands.")
-                else:
-                    st.info("No geo data to map.")
+                wc1, wc2 = st.columns([3, 2])
+                with wc1:
+                    tbl = (fl.groupby(["CANON_GROUP", "BRAND", "DST_COUNTRY"], as_index=False)
+                             .agg(GAP_VALUE_EUR=("GAP_VALUE_EUR", "max"),
+                                  SERVE_IN=("SRC_COUNTRY", lambda s: ", ".join(sorted(set(titlecountry(s))))),
+                                  VALIDATION_STATE=("VALIDATION_STATE", "first")))
+                    tbl = tbl.sort_values("GAP_VALUE_EUR", ascending=False).head(60)
+                    tbl["BRAND"] = tbl["BRAND"].astype(str).str.title()
+                    tbl["DST_COUNTRY"] = titlecountry(tbl["DST_COUNTRY"])
+                    st.dataframe(tbl, width="stretch", hide_index=True, height=460, column_config={
+                        "CANON_GROUP": "Operator group (we serve)", "BRAND": "Target gap brand",
+                        "DST_COUNTRY": "Target market", "SERVE_IN": "We already serve them in",
+                        "GAP_VALUE_EUR": st.column_config.NumberColumn("Gap €", format=EUR_FMT),
+                        "VALIDATION_STATE": "Validation"})
+                    dl(tbl, "Export warm-intro routes", "footprint_warm_intro_routes.csv", src="V_WARMINTRO_FLOW")
+                with wc2:
+                    vmap = (fl.assign(_C=titlecountry(fl["DST_COUNTRY"]))
+                              .groupby("_C")["GAP_VALUE_EUR"].sum().to_dict())
+                    deck = deck_choropleth(vmap, base_rgb=(237, 137, 54), label="reachable gap €",
+                                           fmt=lambda v: f"€{v:,.0f}")
+                    if deck is not None:
+                        st.pydeck_chart(deck, height=400)
+                    st.caption("Darker = more gap value reachable via an operator we already serve. "
+                               f"{tbl['CANON_GROUP'].nunique()} groups · {len(fl)} routes in view.")
 
         with isolate("Operator network"):
             fg = MV.force_graph_layout(net_canon, top=12) if (net_canon is not None and len(net_canon)) else None
@@ -2176,3 +2318,186 @@ with panel(tabs[15], "Operator intelligence"):
                     if row.get("RECOMMENDED_ACTION"):
                         st.info("Next best action: " + str(row.get("RECOMMENDED_ACTION")), icon=":material/bolt:")
         prov("V_OPERATOR_NETWORK_CANON", "V_WARMINTRO_FLOW", "V_TARGET_PLAYBOOK")
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 17 · PRIORITY MATRIX — brand × country, dual-filter, re-rankable (NEW)
+# ═══════════════════════════════════════════════════════════════════════════════
+with panel(tabs[16], "Priority matrix"):
+    st.subheader("Brand × country priority matrix")
+    st.caption(
+        "Pick a **brand** to rank its countries, or a **country** to rank its brands — not just the #1. "
+        "Re-rank by the composite score or any single glass-box component. Unsized cells (no external "
+        "market size) carry no composite and sort last, so an unsized market can never out-rank a sized "
+        "gap. Source: V_CELL_PRIORITY.")
+    if cpri is None or not len(cpri):
+        st.info("V_CELL_PRIORITY unavailable — run sql/operator_intel/07_unified_views.sql.")
+    else:
+        cp = cpri.copy()
+        BASES = {
+            "Composite priority": "COMPOSITE_PRIORITY",
+            "Gap value (€)": "C_GAP_VALUE",
+            "Unserved sites": "C_UNSERVED",
+            "Operator readiness": "C_OPERATOR",
+            "Toehold (grow where present)": "C_TOEHOLD",
+        }
+        mcols = st.columns([1.5, 1.2, 1.0])
+        mode = mcols[0].radio("View", ["By brand → ranked countries", "By country → ranked brands"],
+                              key="mx_mode", horizontal=False)
+        basis_label = mcols[1].selectbox("Rank by", list(BASES), key="mx_basis")
+        basis = BASES[basis_label] if BASES[basis_label] in cp.columns else "COMPOSITE_PRIORITY"
+        topn = int(mcols[2].slider("Show top", 5, 50, 15, key="mx_topn"))
+
+        num_fmt = {
+            "COMPOSITE_PRIORITY": st.column_config.NumberColumn("Composite", format="%.1f"),
+            "GAP_VALUE_EUR": st.column_config.NumberColumn("Gap value €", format="%.0f"),
+            "GAP_SITES": st.column_config.NumberColumn("Unserved", format="%d"),
+            "PENETRATION_PCT": st.column_config.NumberColumn("Penetration %", format="%.0f"),
+            "C_GAP_VALUE": st.column_config.NumberColumn("c·gap", format="%.2f"),
+            "C_UNSERVED": st.column_config.NumberColumn("c·unserved", format="%.2f"),
+            "C_OPERATOR": st.column_config.NumberColumn("c·operator", format="%.2f"),
+            "C_TOEHOLD": st.column_config.NumberColumn("c·toehold", format="%.2f"),
+        }
+
+        if mode.startswith("By brand"):
+            brands = sorted(cp["BRAND"].dropna().astype(str).unique().tolist())
+            pick = st.selectbox("Brand", brands, key="mx_brand", format_func=lambda s: str(s).title())
+            sub = cp[cp["BRAND"].astype(str) == pick].copy()
+            label_col, keep = "COUNTRY", [
+                "COUNTRY", "COMPOSITE_PRIORITY", "GAP_VALUE_EUR", "GAP_SITES", "PENETRATION_PCT",
+                "OPERATOR_NAME", "OPERATOR_VALIDATION_STATE", "C_GAP_VALUE", "C_UNSERVED",
+                "C_OPERATOR", "C_TOEHOLD", "RANK_IN_BRAND"]
+            axis_title = f"{str(pick).title()} — priority countries"
+        else:
+            countries = sorted(cp["COUNTRY"].dropna().astype(str).unique().tolist())
+            pick = st.selectbox("Country", countries, key="mx_country", format_func=lambda s: str(s).title())
+            sub = cp[cp["COUNTRY"].astype(str) == pick].copy()
+            label_col, keep = "BRAND", [
+                "BRAND", "VERTICAL", "COMPOSITE_PRIORITY", "GAP_VALUE_EUR", "GAP_SITES", "PENETRATION_PCT",
+                "OPERATOR_NAME", "OPERATOR_VALIDATION_STATE", "C_GAP_VALUE", "C_UNSERVED",
+                "C_OPERATOR", "C_TOEHOLD", "RANK_IN_COUNTRY"]
+            axis_title = f"{str(pick).title()} — priority brands"
+
+        sub = sub.sort_values(basis, ascending=False, na_position="last").head(topn)
+        sized = sub[sub["COMPOSITE_PRIORITY"].notna()] if "COMPOSITE_PRIORITY" in sub.columns else sub
+        if sub.empty:
+            st.info("No cells for this selection.")
+        else:
+            bar_src = sub[sub[basis].notna()].copy()
+            if len(bar_src):
+                bar_src[label_col] = bar_src[label_col].astype(str).str.title()
+                fig = px.bar(bar_src.iloc[::-1], x=basis, y=label_col, orientation="h",
+                             color=basis, color_continuous_scale="Teal")
+                fig.update_layout(**LAY, height=max(260, 26 * len(bar_src)), title=axis_title,
+                                  coloraxis_showscale=False, margin=dict(l=8, r=8, t=40, b=8))
+                st.plotly_chart(fig, width="stretch")
+            show = sub[[c for c in keep if c in sub.columns]].copy()
+            for c in ("BRAND", "COUNTRY", "OPERATOR_NAME"):
+                if c in show.columns:
+                    show[c] = show[c].astype(str).str.title()
+            st.dataframe(show, width="stretch", hide_index=True,
+                         column_config={k: v for k, v in num_fmt.items() if k in show.columns})
+            st.caption(f"{len(sized)} sized / {len(sub)} shown cells. "
+                       "Composite = 100·(0.40·gap + 0.20·unserved + 0.25·operator + 0.15·toehold).")
+            dl(sub, "Export this ranking", "priority_matrix_slice.csv", src="V_CELL_PRIORITY")
+
+        with st.expander("Vertical heatmap (brand × country composite)"):
+            verts = sorted(cp["VERTICAL"].dropna().astype(str).unique().tolist()) if "VERTICAL" in cp.columns else []
+            if not verts:
+                st.info("No vertical dimension available.")
+            else:
+                v = st.selectbox("Vertical", verts, key="mx_heat_vert")
+                hv = cp[(cp["VERTICAL"].astype(str) == v) & cp["COMPOSITE_PRIORITY"].notna()]
+                if hv.empty:
+                    st.info("No sized cells in this vertical yet (research pending).")
+                else:
+                    piv = hv.pivot_table(index="BRAND", columns="COUNTRY",
+                                         values="COMPOSITE_PRIORITY", aggfunc="max")
+                    piv = piv.loc[piv.max(axis=1).sort_values(ascending=False).index]
+                    piv.index = [str(i).title() for i in piv.index]
+                    piv.columns = [str(c).title() for c in piv.columns]
+                    hfig = px.imshow(piv, color_continuous_scale="Teal", aspect="auto",
+                                     labels=dict(color="Composite"))
+                    hfig.update_layout(**LAY, height=max(300, 22 * len(piv)),
+                                       margin=dict(l=8, r=8, t=10, b=8))
+                    st.plotly_chart(hfig, width="stretch")
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 18 · OPERATOR ROSTER — every operator found per cell (R1) + verified (R2) badges
+# ═══════════════════════════════════════════════════════════════════════════════
+with panel(tabs[17], "Operator roster"):
+    st.subheader("Operator roster — every operator we found")
+    st.caption(
+        "We publish one top operator per brand × country, but franchised markets usually have several. "
+        "This shows the **full roster** with each candidate's confidence, the published **primary** marked, "
+        "and human-verified **Internal Planet Knowledge** picks flagged. Franchised cells where we found "
+        "only one operator are flagged *'multiple operators expected'* — the roster is not exhaustive. "
+        "Source: V_OPERATOR_CANDIDATES · MART_OPERATOR_INTEL.")
+    if ocand is None or not len(ocand):
+        st.info("V_OPERATOR_CANDIDATES unavailable — run sql/operator_intel/07_unified_views.sql.")
+    else:
+        oc = ocand.copy()
+        flags = opi.copy() if opi is not None else pd.DataFrame()
+        n_cells = int((flags["EXTERNAL_OPERATOR"].notna()).sum()) if has(flags, "EXTERNAL_OPERATOR") else oc["BRAND"].nunique()
+        n_multi = int(flags["MULTI_OPERATOR_FLAG"].sum()) if has(flags, "MULTI_OPERATOR_FLAG") else 0
+        n_franch = int(flags["FRANCHISED_MULTI_EXPECTED"].sum()) if has(flags, "FRANCHISED_MULTI_EXPECTED") else 0
+        n_verified = int((oc["VALIDATION_STATE"] == "VERIFIED_INTERNAL").sum()) if has(oc, "VALIDATION_STATE") else 0
+        mk = st.columns(4)
+        mk[0].metric("Cells with an operator", intc(n_cells))
+        mk[1].metric("Multi-operator cells", intc(n_multi))
+        mk[2].metric("Franchised, only one found", intc(n_franch), help="Roster likely incomplete — review.")
+        mk[3].metric("Verified (Internal Planet Knowledge)", intc(n_verified))
+
+        fc = st.columns([1.3, 1, 1])
+        verts = ["(all)"] + (sorted(oc["VERTICAL"].dropna().astype(str).unique().tolist()) if "VERTICAL" in oc.columns else [])
+        fv = fc[0].selectbox("Vertical", verts, key="rost_vert")
+        only_multi = fc[1].checkbox("Only multi-operator", value=True, key="rost_multi")
+        only_franch = fc[2].checkbox("Only franchised-alone", value=False, key="rost_franch")
+
+        cells = oc[["BRAND", "COUNTRY", "VERTICAL", "N_CANDIDATES"]].drop_duplicates() if "VERTICAL" in oc.columns \
+            else oc[["BRAND", "COUNTRY", "N_CANDIDATES"]].drop_duplicates()
+        if has(flags, "MULTI_OPERATOR_FLAG"):
+            cells = cells.merge(flags[["BRAND", "COUNTRY", "MULTI_OPERATOR_FLAG", "FRANCHISED_MULTI_EXPECTED"]],
+                                on=["BRAND", "COUNTRY"], how="left")
+        if fv != "(all)" and "VERTICAL" in cells.columns:
+            cells = cells[cells["VERTICAL"].astype(str) == fv]
+        if only_multi and "MULTI_OPERATOR_FLAG" in cells.columns:
+            cells = cells[cells["MULTI_OPERATOR_FLAG"] == True]  # noqa: E712
+        if only_franch and "FRANCHISED_MULTI_EXPECTED" in cells.columns:
+            cells = cells[cells["FRANCHISED_MULTI_EXPECTED"] == True]  # noqa: E712
+        cells = cells.sort_values("N_CANDIDATES", ascending=False)
+
+        if cells.empty:
+            st.info("No cells match these filters.")
+        else:
+            cells = cells.assign(CELL=cells["BRAND"].astype(str).str.title() + " · " + cells["COUNTRY"].astype(str).str.title())
+            pick = st.selectbox(f"Cell ({len(cells)} match filters)", cells["CELL"].tolist(), key="rost_cell")
+            row = cells[cells["CELL"] == pick].iloc[0]
+            roster = oc[(oc["BRAND"] == row["BRAND"]) & (oc["COUNTRY"] == row["COUNTRY"])].copy()
+            roster = roster.sort_values("OPERATOR_RANK")
+            if "FRANCHISED_MULTI_EXPECTED" in row.index and bool(row.get("FRANCHISED_MULTI_EXPECTED")):
+                st.warning("Franchised market with a single operator found — the roster is likely incomplete. "
+                           "Expect other franchisees; flag for Internal Planet Knowledge review.",
+                           icon=":material/info:")
+            badge = []
+            for r in roster.itertuples():
+                tag = "★ PRIMARY" if getattr(r, "IS_PUBLISHED_WINNER", False) else f"#{getattr(r, 'OPERATOR_RANK', '')}"
+                vi = " · ✔ VERIFIED (Internal Planet Knowledge)" if getattr(r, "VALIDATION_STATE", "") == "VERIFIED_INTERNAL" else ""
+                badge.append({
+                    "": tag,
+                    "Operator": _s(getattr(r, "OPERATOR_NAME", "")),
+                    "Relationship": _s(getattr(r, "RELATIONSHIP_TYPE", "")).replace("_", " ").title(),
+                    "Parent": _s(getattr(r, "PARENT_GROUP", "")),
+                    "Confidence": _s(getattr(r, "CONFIDENCE_BAND", "")),
+                    "Validation": _s(getattr(r, "VALIDATION_STATE", "")) + vi,
+                    "Source": _s(getattr(r, "SOURCE_CATEGORY", "")),
+                    "Sources #": getattr(r, "N_INDEPENDENT_SOURCES", None),
+                    "As of": _s(getattr(r, "AS_OF_YEAR", "")),
+                    "URL": _s(getattr(r, "SOURCE_URL", "")),
+                })
+            st.dataframe(pd.DataFrame(badge), width="stretch", hide_index=True,
+                         column_config={"URL": st.column_config.LinkColumn("URL")})
+            st.caption(f"{len(roster)} distinct operator(s) found in {pick}. "
+                       "The commercial Command Center lets reviewers CONFIRM / REJECT / REPLACE any of these "
+                       "— a confirmed pick becomes the top-authority VERIFIED_INTERNAL operator on the next refresh.")
+            dl(roster, "Export roster (this cell)", "operator_roster_cell.csv", src="V_OPERATOR_CANDIDATES")
+        prov("V_OPERATOR_CANDIDATES", "MART_OPERATOR_INTEL")

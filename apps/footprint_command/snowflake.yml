@@ -1,0 +1,35 @@
+# ---------------------------------------------------------------------------
+# Streamlit-in-Snowflake deploy manifest (Snowflake CLI v2).
+#
+# Deploy with the Snowflake CLI:
+#   snow streamlit deploy \
+#     --database "$FOOTPRINT_PRES_DB" --schema "$FOOTPRINT_SCHEMA" \
+#     --role "$FOOTPRINT_ROLE"
+#
+# `footprint deploy apps` wraps that call and writes app_config.json from your
+# active environment first. The values below are the reference defaults; the CLI
+# flags override the destination per workspace.
+# ---------------------------------------------------------------------------
+definition_version: 2
+
+entities:
+  footprint_command:
+    type: streamlit
+    identifier:
+      name: FOOTPRINT_COMMAND_CENTER
+    stage: STG_STREAMLIT
+    query_warehouse: DATA_SCIENCE
+    title: "Planet Footprint Command Center"
+    main_file: app.py
+    pages_dir: none
+    # Everything the app needs at runtime, uploaded to the stage.
+    artifacts:
+      - app.py
+      - analytics.py
+      - pdf_report.py
+      - signing.py
+      - lib/
+      - app_config.json
+      - environment.yml
+      - world_countries.geo.json
+      - gold_labels.csv

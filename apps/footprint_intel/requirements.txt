@@ -1,0 +1,10 @@
+# Local development pins (pip). Inside Snowflake these come from the Anaconda
+# channel via environment.yml instead; this file is only for running the app on
+# your own machine against a Snowflake connection.
+streamlit>=1.35
+pandas>=2.0
+numpy>=1.26
+plotly>=5.20
+pydeck>=0.9
+snowflake-snowpark-python>=1.14
+snowflake-connector-python>=3.6

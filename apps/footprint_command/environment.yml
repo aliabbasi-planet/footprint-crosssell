@@ -1,14 +1,19 @@
-name: sf_env
+# Streamlit-in-Snowflake runtime packages, all from the Snowflake Anaconda
+# channel. pyhanko (PAdES digital signatures) is intentionally absent -- it is
+# not in the channel, so the hosted app detects its absence and offers unsigned
+# PDF export instead (see the _PYHANKO_OK guard in app.py). Local signing uses the
+# pip pins in requirements.txt.
+name: app_environment
 channels:
   - snowflake
 dependencies:
-  - streamlit=1.52.2
+  - streamlit
   - pandas
   - numpy
+  - scipy
   - plotly
   - pydeck
   - networkx
-  - scipy
   - matplotlib
   - pillow
   - reportlab

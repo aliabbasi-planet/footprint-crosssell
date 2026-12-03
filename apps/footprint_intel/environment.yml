@@ -1,10 +1,12 @@
-name: sf_env
+# Streamlit-in-Snowflake runtime packages. These must all exist in the Snowflake
+# Anaconda channel -- do not add PyPI-only packages here (use requirements.txt for
+# local-only tooling). Snowpark is provided by the runtime and is not listed.
+name: app_environment
 channels:
   - snowflake
 dependencies:
-  - streamlit=1.52.2
+  - streamlit
   - pandas
   - numpy
   - plotly
   - pydeck
-  - networkx
