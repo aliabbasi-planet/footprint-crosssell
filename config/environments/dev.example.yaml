@@ -1,0 +1,82 @@
+# ---------------------------------------------------------------------------
+# Footprint Cross-Sell — environment configuration (EXAMPLE)
+#
+# Copy this file to `dev.yaml` (or `prod.yaml`) and point the values at your own
+# Snowflake workspace. Nothing here is secret, so the example is safe to commit;
+# your real `dev.yaml` is git-ignored. Credentials live in a Snowflake named
+# connection (see connections.toml.example), never in this file.
+#
+# Everything downstream — the dbt profile, the native SQL templates, the two
+# Streamlit apps, and the Cortex agent — resolves its destinations from this one
+# file (via the environment variables listed at the bottom). Change a database
+# name here and the whole pipeline follows; there are no schema names baked into
+# the code.
+# ---------------------------------------------------------------------------
+
+# Logical name for this environment. Used only in log lines and app headers so
+# an operator can tell at a glance whether they are looking at dev or prod.
+environment: dev
+
+snowflake:
+  # Name of the connection defined in your Snowflake config
+  # (~/.snowflake/connections.toml). This is how we authenticate — we never put
+  # account/user/password in this repo. See connections.toml.example.
+  connection: FOOTPRINT_DEV
+
+  # Warehouse used for dbt builds, research procedures, and ad-hoc queries.
+  # Anything XS-sized is plenty; the grid is ~4k cells, not big data.
+  warehouse: DATA_SCIENCE
+
+  # Role that owns the objects. Leave blank to use the connection's default role.
+  role: ""
+
+databases:
+  # Medallion split across two databases so raw/working data and published marts
+  # can carry different access grants:
+  #   - core          -> bronze (seeds, landing) + silver (cleaned, reconciled)
+  #   - presentation  -> gold (marts the apps and the agent read)
+  # They may point at the same database if your account doesn't separate them.
+  core: DEV_CORE_AAB
+  presentation: DEV_PRESENTATION_AAB
+
+# One schema name is reused inside both databases above, e.g.
+# DEV_CORE_AAB.FOOTPRINT_ENTERPRISE and DEV_PRESENTATION_AAB.FOOTPRINT_ENTERPRISE.
+# Keeping a single schema name makes the medallion layers easy to read.
+schema: FOOTPRINT_ENTERPRISE
+
+streamlit:
+  # Internal stage (inside presentation.schema) that the two Streamlit-in-
+  # Snowflake apps are uploaded to. Only needed when you deploy to Snowflake;
+  # it is irrelevant when you run the apps locally against a connection.
+  stage: STG_STREAMLIT
+
+cortex:
+  # Where the semantic view and the Cortex agent are created. They live in the
+  # gold layer so they sit next to the marts they describe. Override only if you
+  # want the agent in a dedicated schema.
+  database: DEV_PRESENTATION_AAB
+  schema: FOOTPRINT_ENTERPRISE
+  semantic_view: SV_FOOTPRINT_ENTERPRISE
+  agent: AGENT_FOOTPRINT_ENTERPRISE
+  # Native model used by the research planner/verifier procedures and the agent.
+  # Must be a model enabled in your account's region.
+  model: claude-sonnet-4-5
+
+# ---------------------------------------------------------------------------
+# Environment-variable contract
+#
+# `footprint env export --env dev` reads this file and prints the shell exports
+# below. dbt, the apps, and the SQL templating layer all read these names, so
+# this list is the single contract between the config file and the code:
+#
+#   SNOWFLAKE_CONNECTION_NAME  <- snowflake.connection
+#   FOOTPRINT_WAREHOUSE        <- snowflake.warehouse
+#   FOOTPRINT_ROLE             <- snowflake.role
+#   FOOTPRINT_CORE_DB          <- databases.core
+#   FOOTPRINT_PRES_DB          <- databases.presentation
+#   FOOTPRINT_SCHEMA           <- schema
+#   FOOTPRINT_STAGE            <- streamlit.stage
+#   FOOTPRINT_CORTEX_DB        <- cortex.database
+#   FOOTPRINT_CORTEX_SCHEMA    <- cortex.schema
+#   FOOTPRINT_CORTEX_MODEL     <- cortex.model
+# ---------------------------------------------------------------------------

@@ -1,0 +1,17 @@
+# Normalise line endings so Windows and CI (Linux) agree on diffs and hashes.
+* text=auto eol=lf
+
+# Windows-only helper scripts keep CRLF.
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+
+# Treat generated/binary assets as binary (no EOL munging, no diff noise).
+*.xlsx binary
+*.xls  binary
+*.png  binary
+*.jpg  binary
+*.ico  binary
+
+# Collapse vendored/generated trees in PR diffs and language stats.
+transform/target/**   linguist-generated=true
+transform/dbt_packages/** linguist-vendored=true

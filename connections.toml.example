@@ -1,0 +1,38 @@
+# ---------------------------------------------------------------------------
+# Snowflake named connections (EXAMPLE)
+#
+# Copy to ~/.snowflake/connections.toml (per-user, outside the repo) and fill in
+# your own account and credentials. The project never reads credentials from the
+# repo — every tool (dbt, the CLI, the Streamlit apps, the Snowflake CLI) looks
+# up a connection by name via SNOWFLAKE_CONNECTION_NAME.
+#
+# The connection name here must match snowflake.connection in your
+# config/environments/<env>.yaml.
+#
+# Prefer key-pair auth for anything automated (CI, scheduled jobs); password
+# auth is fine for a local developer session. Never commit the real file.
+# ---------------------------------------------------------------------------
+
+[FOOTPRINT_DEV]
+account = "your_account_locator"      # e.g. ORGNAME-ACCOUNTNAME
+user = "your_user"
+# --- Option A: key-pair auth (recommended for automation) ---
+authenticator = "SNOWFLAKE_JWT"
+private_key_path = "~/.snowflake/keys/footprint_dev.p8"
+# --- Option B: password auth (simple local use) -------------
+# password = "set_in_your_local_copy_only"
+role = "DATA_SCIENTIST"
+warehouse = "DATA_SCIENCE"
+database = "DEV_PRESENTATION_AAB"
+schema = "FOOTPRINT_ENTERPRISE"
+
+# A production connection follows the same shape with its own account/role.
+# [FOOTPRINT_PROD]
+# account = "your_prod_account"
+# user = "your_prod_user"
+# authenticator = "SNOWFLAKE_JWT"
+# private_key_path = "~/.snowflake/keys/footprint_prod.p8"
+# role = "FOOTPRINT_DEPLOYER"
+# warehouse = "FOOTPRINT_WH"
+# database = "PROD_PRESENTATION"
+# schema = "FOOTPRINT_ENTERPRISE"

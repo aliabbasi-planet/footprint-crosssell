@@ -1,22 +1,104 @@
+# ---------------------------------------------------------------------------
+# Footprint Cross-Sell — Python project definition
+#
+# The Python package (src/footprint) is deliberately small: a config loader, a
+# thin CLI, the seed generator, and the offline evaluation harness. The heavy
+# lifting lives in dbt (transformations) and native SQL (functions, research,
+# orchestration), so the runtime dependency surface here is intentionally tiny.
+#
+# Optional extras keep the base install light: you only pull Snowflake, dbt, or
+# the app/analytics stack when you actually need them.
+# ---------------------------------------------------------------------------
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "footprint-intel"
-version = "0.1.0"
-description = "Planet Footprint Intelligence: self-contained cross-sell gap analysis for 25 enterprise brands x 21 Western-European markets (internal CCL backbone + multi-agent external evidence). No optionA/opt15 dependency."
+name = "footprint-crosssell"
+version = "1.0.0"
+description = "Planet footprint cross-sell intelligence: a reproducible raw->gold pipeline (dbt + native Snowflake SQL), two Streamlit apps, and a Cortex agent that quantify the served-vs-external store gap across 191 enterprise brands and 21 Western-European markets."
+readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+license = { text = "Proprietary" }
+
+# Base runtime: just enough to load config and drive the CLI. Everything else is
+# an opt-in extra so CI and contributors install only what a given task needs.
+dependencies = [
+    "pyyaml>=6.0",
+]
 
 [project.optional-dependencies]
-# Only needed for the Snowflake load/read helpers (io.snowflake_io) and the
-# discover CLI. Core logic (resolution/validation/analytics) is pure stdlib.
-snowflake = ["snowflake-connector-python>=3.6"]
+# Talking to Snowflake from Python (CLI apply/query, app local runs).
+snowflake = [
+    "snowflake-connector-python>=3.6",
+    "snowflake-snowpark-python>=1.14",
+]
+# The transformation engine.
+dbt = [
+    "dbt-snowflake>=1.7",
+]
+# Regenerating the brand/country seeds from the source workbook.
+seeds = [
+    "openpyxl>=3.1",
+    "pandas>=2.0",
+]
+# Running the Streamlit apps and their analytics library locally.
+apps = [
+    "streamlit>=1.35",
+    "pandas>=2.0",
+    "numpy>=1.26",
+    "altair>=5.0",
+]
+# Everything a developer needs for the offline quality gates.
+dev = [
+    "ruff>=0.4",
+    "sqlfluff>=3.0",
+    "pytest>=8.0",
+    "dbt-snowflake>=1.7",
+    "streamlit>=1.35",
+    "pandas>=2.0",
+    "numpy>=1.26",
+    "altair>=5.0",
+    "openpyxl>=3.1",
+]
 
 [project.scripts]
-footprint-intel = "footprint_intel.cli:main"
+# Single entry point for every operator task: env export, build, apply, deploy.
+footprint = "footprint.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["footprint_intel*"]
+include = ["footprint*"]
+
+# --- Linting / formatting --------------------------------------------------
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["transform/target", "transform/dbt_packages"]
+
+[tool.ruff.lint]
+# A pragmatic, not dogmatic, rule set: correctness (E/F), import hygiene (I),
+# modern syntax (UP), likely bugs (B), comprehension smells (C4).
+select = ["E", "F", "I", "UP", "B", "C4"]
+# Streamlit apps legitimately run top-level code and re-import in callbacks.
+ignore = ["E402"]
+
+[tool.ruff.lint.per-file-ignores]
+# The two dashboards are dense, display-oriented code: long inline HTML/markdown
+# strings, grouped colour/constant lines, and dict()/zip display helpers read
+# better as written. Keep undefined-name and real bug checks; relax the layout
+# and convention rules.
+"apps/**" = ["E501", "E701", "E702", "E741", "C408", "B905", "E712", "I001", "B007", "UP017", "F401"]
+# The eval harness + calibration are carried analytics with long, data-dense
+# lines; the seed generator holds long brand-pattern lists. Relax line length
+# (and the carried zip/import idioms) rather than reflow data.
+"src/footprint/eval/**" = ["E501", "B905", "UP035"]
+"src/footprint/seeds.py" = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["footprint"]
+
+# --- Tests -----------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

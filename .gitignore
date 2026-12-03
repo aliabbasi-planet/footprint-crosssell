@@ -1,47 +1,69 @@
-# Python / dbt
-target/
-dbt_packages/
-logs/
-*.log
-.venv/
-venv/
+# ---------------------------------------------------------------------------
+# Git ignore rules
+#
+# The guiding rule: commit everything needed to reproduce the project, ignore
+# everything generated or confidential. Public docs under docs/ ARE committed
+# (architecture, deployment, data contracts); only private material is excluded.
+# ---------------------------------------------------------------------------
+
+# --- Python ----------------------------------------------------------------
 __pycache__/
 *.pyc
-.ruff_cache/
+*.pyo
+.venv/
+venv/
 .env
-.user.yml
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 
-# dbt Core local profile (never commit real credentials)
+# --- dbt -------------------------------------------------------------------
+# Compiled SQL, run artifacts, and the local package cache are all generated.
+transform/target/
+transform/dbt_packages/
+transform/logs/
+logs/
+*.log
+.user.yml
+# Real dbt profile (the example is committed; the resolved one is not).
+profiles.yml
 profiles-local.yml
 
-# Snowflake CLI
+# --- Snowflake / Streamlit -------------------------------------------------
 .snowflake/
+# Resolved environment files — only the *.example.yaml variants are committed.
+config/environments/*.yaml
+!config/environments/*.example.yaml
+# Streamlit-in-Snowflake build output.
+apps/**/.snowflake/
+app.zip
 
-# CoCo session scratch (keep .cortex/skills/, drop auto-saved plans)
+# --- Secrets — never commit ------------------------------------------------
+connections.toml
+secrets.*
+*.p8
+*.pem
+*_rsa_key*
+*.key
+
+# --- Confidential source data ----------------------------------------------
+# The authoritative brand workbook and any CRM extracts stay local. The derived,
+# non-confidential brand/country seeds are committed under transform/seeds/.
+*.xlsx
+*.xls
+external_doc/
+external-docs/
+external_docs/
+docs/private/
+
+# --- Session scratch -------------------------------------------------------
 .cortex/plans/
 
-# Private evidence and live evaluation artifacts; public tests are synthetic.
-artifacts/private/
-eval/results/
-eval/private/
-*.agent-trace.json
-
-# OS / editor
+# --- OS / editor -----------------------------------------------------------
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
-
-# Secrets — never commit
-*.p8
-*.pem
-*_rsa_key*
-secrets.*
-
-# Internal docs — kept local only, never pushed (public repo)
-docs/
-external-docs/
-external_docs/
-# Confidential source workbooks / CRM extracts must never be committed
-*.xlsx
-*.xls
