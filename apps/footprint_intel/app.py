@@ -498,7 +498,7 @@ def as_of(obj: str) -> str:
 
 def fqn(obj: str) -> str:
     layer = FRESH.loc[FRESH["TABLE_NAME"] == obj, "LAYER"] if FRESH is not None else pd.Series(dtype=object)
-    return f"{layer.iloc[0]}.FOOTPRINT_ENTERPRISE.{obj}" if len(layer) else obj
+    return f"{layer.iloc[0]}.{config.SCHEMA}.{obj}" if len(layer) else obj
 
 
 def prov(*objs: str) -> None:
