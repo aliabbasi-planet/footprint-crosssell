@@ -656,6 +656,7 @@ tabs = st.tabs([
     ":material/draw: Report studio",
     ":material/table_view: Priority matrix",
     ":material/rate_review: Operator review",
+    ":material/table_chart: Analyst workbench",
 ])
 
 # ═══ 1 · COMMAND CENTER ═════════════════════════════════════════════════════════
@@ -1733,3 +1734,119 @@ with tabs[8]:
                     st.caption("OPERATOR_REVIEW not available yet (build sql/operator_intel/09_operator_feedback.sql).")
                 elif len(log):
                     show_table(log, "operator_review_log", height=220, empty="no reviews captured yet")
+
+
+# ═══ 10 · ANALYST WORKBENCH ═════════════════════════════════════════════════════
+with tabs[9]:
+    so_what(lambda: "Gap, operator, reliability and next-best action for every brand × market cell in one "
+                    "filterable, exportable table — pick a brand to see all its markets, or a market for all brands.")
+    with panel("Analyst workbench"):
+        def _aw_frame() -> pd.DataFrame:
+            """Cell-grain workbench: MART_GAP_CELL (gap + evidence) left-joined to operator
+            (MART_OPERATOR_INTEL), brand next-best-action (MART_NEXT_BEST_ACTION) and cell ranks
+            (V_CELL_PRIORITY). Explicit columns + dedupe on the join keys keep it one row per cell."""
+            base = gap.copy()
+            omap = {"PLANET_SERVES": "PLANET_SERVES", "INTERNAL_OPERATOR": "INTERNAL_OPERATOR",
+                    "EXTERNAL_OPERATOR": "EXTERNAL_OPERATOR", "RELATIONSHIP_TYPE": "RELATIONSHIP_TYPE",
+                    "EXTERNAL_PARENT": "EXTERNAL_PARENT", "EXTERNAL_CLAIMED_SITES": "EXTERNAL_CLAIMED_SITES",
+                    "VALIDATION_STATE": "OPERATOR_VALIDATION_STATE", "EXTERNAL_RELIABILITY": "OPERATOR_RELIABILITY",
+                    "CONFIDENCE_BAND": "OPERATOR_CONFIDENCE_BAND", "SOURCE_CATEGORY": "OPERATOR_SOURCE_CATEGORY",
+                    "N_CANDIDATES": "N_CANDIDATES", "MULTI_OPERATOR_FLAG": "MULTI_OPERATOR_FLAG",
+                    "OPERATOR_CONTRADICTION": "OPERATOR_CONTRADICTION"}
+            if opi is not None and len(opi):
+                keep = ["BRAND", "COUNTRY"] + [c for c in omap if c in opi.columns]
+                base = base.merge(opi[keep].drop_duplicates(["BRAND", "COUNTRY"]).rename(columns=omap),
+                                  on=["BRAND", "COUNTRY"], how="left")
+            nmap = {"RECOMMENDED_ACTION": "RECOMMENDED_ACTION", "PLAY_TYPE": "PLAY_TYPE", "NBA_STATE": "NBA_STATE",
+                    "PRIORITY_RANK": "BRAND_PRIORITY_RANK",
+                    "EVIDENCE_CONFIDENCE_BAND": "BRAND_EVIDENCE_CONFIDENCE_BAND",
+                    "TOP_CROSS_BRAND_OPERATOR": "TOP_CROSS_BRAND_OPERATOR", "FEEDBACK_VERDICT": "FEEDBACK_VERDICT"}
+            if nba is not None and len(nba):
+                keep = ["BRAND"] + [c for c in nmap if c in nba.columns]
+                base = base.merge(nba[keep].drop_duplicates(["BRAND"]).rename(columns=nmap), on="BRAND", how="left")
+            if cpri is not None and len(cpri):
+                pc = [c for c in ("COMPOSITE_PRIORITY", "RANK_IN_BRAND", "RANK_IN_COUNTRY", "RANK_OVERALL")
+                      if c in cpri.columns]
+                if pc:
+                    base = base.merge(cpri[["BRAND", "COUNTRY"] + pc].drop_duplicates(["BRAND", "COUNTRY"]),
+                                      on=["BRAND", "COUNTRY"], how="left")
+            return base
+
+        _AW_ESSENTIAL = ["BRAND", "COUNTRY", "VERTICAL", "COVERAGE_STATE", "SERVED_STORES", "EXTERNAL_SITES",
+                         "GAP_SITES", "PENETRATION_PCT", "GAP_VALUE_ILLUSTRATIVE_EUR", "EXTERNAL_RELIABILITY",
+                         "CONFIDENCE_BAND", "EXTERNAL_OPERATOR", "RELATIONSHIP_TYPE", "OPERATOR_VALIDATION_STATE",
+                         "RECOMMENDED_ACTION", "PLAY_TYPE", "COMPOSITE_PRIORITY", "SOURCE_URL"]
+        _AW_ALLCOLS = ["BRAND", "COUNTRY", "VERTICAL",
+                       "PLANET_SERVES", "SERVED_STORES", "REV_PER_STORE_EUR", "RPE_USED", "INTERNAL_OPERATOR",
+                       "EXTERNAL_SITES", "EXTERNAL_SITES_LOW", "EXTERNAL_SITES_HIGH", "EXTERNAL_OPERATOR",
+                       "RELATIONSHIP_TYPE", "EXTERNAL_PARENT", "EXTERNAL_CLAIMED_SITES",
+                       "GAP_SITES", "PENETRATION_PCT", "COVERAGE_STATE", "GAP_VALUE_ILLUSTRATIVE_EUR",
+                       "EXT_VS_SERVED_FLAG", "EXTERNAL_RELIABILITY", "SOURCE_TIER", "CONFIDENCE_SCORE",
+                       "CONFIDENCE_BAND", "CONFIDENCE_BASIS", "N_SOURCES", "N_INDEPENDENT_SOURCES",
+                       "N_AGREEING_SOURCES", "CORROBORATION_SCOPE", "ABSTAIN_FLAG", "AS_OF_YEAR", "SOURCE_URL",
+                       "OPERATOR_VALIDATION_STATE", "OPERATOR_RELIABILITY", "OPERATOR_CONFIDENCE_BAND",
+                       "OPERATOR_SOURCE_CATEGORY", "N_CANDIDATES", "MULTI_OPERATOR_FLAG", "OPERATOR_CONTRADICTION",
+                       "OPERATING_MODEL", "COMPOSITE_PRIORITY", "RANK_IN_BRAND", "RANK_IN_COUNTRY", "RANK_OVERALL",
+                       "RECOMMENDED_ACTION", "PLAY_TYPE", "NBA_STATE", "BRAND_PRIORITY_RANK",
+                       "BRAND_EVIDENCE_CONFIDENCE_BAND", "TOP_CROSS_BRAND_OPERATOR", "FEEDBACK_VERDICT"]
+        _AW_CFG = {
+            "GAP_VALUE_ILLUSTRATIVE_EUR": c_eur("Gap value"), "REV_PER_STORE_EUR": c_eur("€/store"),
+            "RPE_USED": c_eur("€/store used"), "PENETRATION_PCT": c_pct("Pen %"),
+            "EXTERNAL_SITES": c_int("Ext sites"), "EXTERNAL_SITES_LOW": c_int("Ext low"),
+            "EXTERNAL_SITES_HIGH": c_int("Ext high"), "GAP_SITES": c_int("Gap sites"),
+            "SERVED_STORES": c_int("Served"),
+            "COMPOSITE_PRIORITY": st.column_config.NumberColumn("Priority", format="%.0f"),
+            "CONFIDENCE_SCORE": st.column_config.NumberColumn("Conf score", format="%.2f"),
+            "SOURCE_URL": st.column_config.LinkColumn("Source"),
+        }
+
+        work = _aw_frame() if (gap is not None and len(gap)) else None
+        if work is None or not len(work):
+            st.info("No data — MART_GAP_CELL unavailable for the current filters.", icon=":material/info:")
+        else:
+            c1, c2, c3 = st.columns([2, 2, 3])
+            b_opts = ["(All brands)"] + sorted(work["BRAND"].dropna().astype(str).unique().tolist())
+            y_opts = ["(All markets)"] + sorted(work["COUNTRY"].dropna().astype(str).unique().tolist())
+            pick_b = c1.selectbox("Brand", b_opts, key="cmd_aw_brand",
+                                  format_func=lambda s: s if s.startswith("(") else s.title())
+            pick_y = c2.selectbox("Market", y_opts, key="cmd_aw_country",
+                                  format_func=lambda s: s if s.startswith("(") else s.title())
+            search = c3.text_input("Search brand / market / operator", key="cmd_aw_search",
+                                   placeholder="type to filter…")
+            t1, t2, t3 = st.columns(3)
+            only_action = t1.toggle("Actionable only (whitespace + partial)", key="cmd_aw_action")
+            only_ext = t2.toggle("Has external footprint only", key="cmd_aw_ext")
+            show_all = t3.toggle("Show all columns", key="cmd_aw_allcols")
+
+            view = work
+            if not pick_b.startswith("("):
+                view = view[view["BRAND"].astype(str) == pick_b]
+            if not pick_y.startswith("("):
+                view = view[view["COUNTRY"].astype(str) == pick_y]
+            if only_action and "COVERAGE_STATE" in view.columns:
+                view = view[view["COVERAGE_STATE"].isin(["WHITESPACE", "PARTIAL"])]
+            if only_ext and "EXTERNAL_SITES" in view.columns:
+                view = view[view["EXTERNAL_SITES"].notna() & (view["EXTERNAL_SITES"] > 0)]
+            if search:
+                s = search.strip().lower()
+                op = view["EXTERNAL_OPERATOR"].astype(str) if "EXTERNAL_OPERATOR" in view.columns else ""
+                hay = (view["BRAND"].astype(str) + " " + view["COUNTRY"].astype(str) + " " + op).str.lower()
+                view = view[hay.str.contains(s, regex=False)]
+            view = view.sort_values("GAP_VALUE_ILLUSTRATIVE_EUR", ascending=False, na_position="last")
+
+            m = st.columns(4)
+            m[0].metric("Cells shown", intc(len(view)))
+            m[1].metric("Gap value (shown)", eur(float(view["GAP_VALUE_ILLUSTRATIVE_EUR"].sum())))
+            m[2].metric("Actionable", intc(int(view["COVERAGE_STATE"].isin(["WHITESPACE", "PARTIAL"]).sum())))
+            m[3].metric("HIGH confidence",
+                        intc(int((view["CONFIDENCE_BAND"] == "HIGH").sum())) if "CONFIDENCE_BAND" in view.columns
+                        else "—")
+
+            cols = [c for c in (_AW_ALLCOLS if show_all else _AW_ESSENTIAL) if c in view.columns]
+            show_table(view, "analyst_workbench", cols=cols,
+                       config={k: v for k, v in _AW_CFG.items() if k in cols}, height=560,
+                       label=":material/download: Export analyst workbench (filtered)",
+                       fname="command_analyst_workbench.csv")
+            st.caption("One row per brand × market cell (MART_GAP_CELL + MART_OPERATOR_INTEL + MART_NEXT_BEST_ACTION "
+                       "+ V_CELL_PRIORITY ranks). Brand-level next-best-action repeats across the brand's markets. "
+                       "Toggle **Show all columns** for the full evidence set.")
