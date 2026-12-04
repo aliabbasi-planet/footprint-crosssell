@@ -20,9 +20,20 @@ models:
               values: ["NO_EXTERNAL", "SATURATED", "WHITESPACE", "PARTIAL"]
       - name: gap_sites
         description: Unserved external sites; never negative (guarded by the build invariants).
+      - name: served_singlesource
+        description: >
+          Single-source served count (3C distinct UIDs at the last completed month),
+          mirroring the commercial headline. A separate definition from served_stores
+          (all sources, distinct address); the two are published side by side.
+      - name: coverage_state_singlesource
+        tests:
+          - accepted_values:
+              values: ["NO_EXTERNAL", "SATURATED", "WHITESPACE", "PARTIAL"]
+      - name: gap_sites_singlesource
+        description: Unserved external sites under the single-source (3C) served definition; never negative.
 
   - name: mart_brand_sow
-    description: Brand-level share-of-wallet backbone with external-aware gap columns.
+    description: Brand-level share-of-wallet backbone with external-aware gap columns (multisource + single-source).
     columns:
       - name: brand
         tests: [not_null, unique]

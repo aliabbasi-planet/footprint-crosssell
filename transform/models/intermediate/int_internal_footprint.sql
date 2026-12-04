@@ -19,6 +19,14 @@ WITH served AS (
     GROUP BY brand, country
 ),
 
+served_ss AS (
+    -- Single-source (3C) served: distinct UIDs from the churn fact, mirroring the
+    -- commercial headline count. Separate lane, separate definition.
+    SELECT brand, country, COUNT(DISTINCT uid) AS served_singlesource
+    FROM {{ ref('stg_ccl_revenue_churn') }}
+    GROUP BY brand, country
+),
+
 rev AS (
     SELECT
         brand,
@@ -35,9 +43,10 @@ SELECT
     g.brand,
     g.vertical,
     g.country,
-    COALESCE(s.served_stores, 0)    AS served_stores,
-    COALESCE(s.served_terminals, 0) AS served_terminals,
-    COALESCE(s.served_cities, 0)    AS served_cities,
+    COALESCE(s.served_stores, 0)        AS served_stores,
+    COALESCE(s.served_terminals, 0)     AS served_terminals,
+    COALESCE(s.served_cities, 0)        AS served_cities,
+    COALESCE(ss.served_singlesource, 0) AS served_singlesource,
     COALESCE(r.rev_ttm_eur, 0)      AS rev_ttm_eur,
     COALESCE(r.volume_ttm_eur, 0)   AS volume_ttm_eur,
     COALESCE(r.txns_ttm, 0)         AS txns_ttm,
@@ -45,5 +54,6 @@ SELECT
     IFF(COALESCE(s.served_stores, 0) > 0, 'SERVED', 'UNSERVED_INTERNAL')         AS internal_state,
     'UNVERIFIED_ASSUMED_EUR' AS currency_status
 FROM {{ ref('brand_country_grid') }} g
-LEFT JOIN served s ON s.brand = g.brand AND s.country = g.country
-LEFT JOIN rev    r ON r.brand = g.brand AND r.country = g.country
+LEFT JOIN served    s  ON s.brand = g.brand AND s.country = g.country
+LEFT JOIN served_ss ss ON ss.brand = g.brand AND ss.country = g.country
+LEFT JOIN rev       r  ON r.brand = g.brand AND r.country = g.country

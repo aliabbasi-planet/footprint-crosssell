@@ -511,6 +511,15 @@ with st.sidebar:
              f"({len(_footprint_brands)} of {len(_all_brands)}); hides single-site / service accounts "
              "(a parking garage, a city) that have no external footprint to size. Nothing is deleted — just hidden.")
     st.divider()
+    st.subheader("Served basis")
+    served_basis = st.radio(
+        "Drives the KPIs, maps and single-metric views",
+        ["All sources (multisource)", "Single source (3C)"],
+        help="All sources = distinct store addresses across every CCL acquiring source (our footprint truth). "
+             "Single source (3C) = distinct 3C UIDs at the last completed month, mirroring the commercial "
+             "headline count. Tables show both side by side; this toggle only re-bases the single-metric views.",
+        key="served_basis")
+    st.divider()
 
 
 def flt_brand(df):
@@ -587,11 +596,24 @@ health = derive("health", lambda: A.data_health(
     load_issues={NAMES[k]: v for k, v in ISSUES.items() if k in MARTS or k == "opmap"}))
 hm = (health or {}).get("metrics", {})
 
+# Served-basis toggle: active served/gap columns for the KPIs + single-metric views; tables show both.
+_SINGLE = str(served_basis).startswith("Single")
+
+
+def abcol(df, single_name, multi_name):
+    """Active column for the chosen served basis, with a safe multisource fallback."""
+    return single_name if (_SINGLE and df is not None and single_name in df.columns) else multi_name
+
+
+SERVED_COL = abcol(sow, "SERVED_SINGLESOURCE", "SERVED_STORES")
+GAPSITES_COL = abcol(gap, "GAP_SITES_SINGLESOURCE", "GAP_SITES")
+GAPVAL_COL = abcol(sow, "GAP_VALUE_ILLUSTRATIVE_EUR_SINGLESOURCE", "GAP_VALUE_ILLUSTRATIVE_EUR")
+_bt = "3C" if _SINGLE else "all-src"
 kpis = {
-    "rev": _safe(lambda: float(sow["REV_TTM_EUR"].sum())), "served": _safe(lambda: int(sow["SERVED_STORES"].sum())),
+    "rev": _safe(lambda: float(sow["REV_TTM_EUR"].sum())), "served": _safe(lambda: int(sow[SERVED_COL].sum())),
     "ext": _safe(lambda: int(sow["EXTERNAL_SITES"].sum())),
-    "gap": _safe(lambda: int(gap[gap["GAP_SITES"] > 0]["GAP_SITES"].sum())),
-    "gapval": _safe(lambda: float(sow["GAP_VALUE_ILLUSTRATIVE_EUR"].sum())),
+    "gap": _safe(lambda: int(gap[gap[GAPSITES_COL] > 0][GAPSITES_COL].sum())),
+    "gapval": _safe(lambda: float(sow[GAPVAL_COL].sum())),
     "brands": _safe(lambda: int(sow["BRAND"].nunique()) or None),
     "markets": _safe(lambda: int(gap["COUNTRY"].nunique()) or None),
 }
@@ -625,10 +647,12 @@ if failed:
 st.markdown("<div class='kpi-group'>Commercial</div>", unsafe_allow_html=True)
 k = st.columns(5)
 k[0].metric("TTM book revenue", eur(kpis["rev"]))
-k[1].metric("Served stores", intc(kpis["served"]))
+k[1].metric(f"Served stores ({_bt})", intc(kpis["served"]), help=f"Basis: {served_basis}.")
 k[2].metric("External market", intc(kpis["ext"]))
-k[3].metric("Gap sites", intc(kpis["gap"]))
-k[4].metric("Illustrative gap value", eur(kpis["gapval"]))
+k[3].metric(f"Gap sites ({_bt})", intc(kpis["gap"]))
+k[4].metric(f"Illustrative gap value ({_bt})", eur(kpis["gapval"]))
+st.caption(f":material/info: Served basis: **{served_basis}** — drives these commercial KPIs, the maps and "
+           "single-metric views; decision tables show the all-sources and 3C single-source columns side by side.")
 st.markdown("<div class='kpi-group'>Evidence & reliability</div>", unsafe_allow_html=True)
 k = st.columns(5)
 k[0].metric("Gap value trusted", pct(split.get("trusted_pct")),
@@ -1772,29 +1796,39 @@ with tabs[9]:
                                       on=["BRAND", "COUNTRY"], how="left")
             return base
 
-        _AW_ESSENTIAL = ["BRAND", "COUNTRY", "VERTICAL", "COVERAGE_STATE", "SERVED_STORES", "EXTERNAL_SITES",
-                         "GAP_SITES", "PENETRATION_PCT", "GAP_VALUE_ILLUSTRATIVE_EUR", "EXTERNAL_RELIABILITY",
-                         "CONFIDENCE_BAND", "EXTERNAL_OPERATOR", "RELATIONSHIP_TYPE", "OPERATOR_VALIDATION_STATE",
-                         "RECOMMENDED_ACTION", "PLAY_TYPE", "COMPOSITE_PRIORITY", "SOURCE_URL"]
+        _AW_ESSENTIAL = ["BRAND", "COUNTRY", "VERTICAL", "COVERAGE_STATE", "COVERAGE_STATE_SINGLESOURCE",
+                         "SERVED_STORES", "SERVED_SINGLESOURCE", "EXTERNAL_SITES",
+                         "GAP_SITES", "GAP_SITES_SINGLESOURCE", "PENETRATION_PCT", "PENETRATION_PCT_SINGLESOURCE",
+                         "GAP_VALUE_ILLUSTRATIVE_EUR", "GAP_VALUE_ILLUSTRATIVE_EUR_SINGLESOURCE",
+                         "EXTERNAL_RELIABILITY", "CONFIDENCE_BAND", "EXTERNAL_OPERATOR", "RELATIONSHIP_TYPE",
+                         "OPERATOR_VALIDATION_STATE", "RECOMMENDED_ACTION", "PLAY_TYPE", "COMPOSITE_PRIORITY",
+                         "SOURCE_URL"]
         _AW_ALLCOLS = ["BRAND", "COUNTRY", "VERTICAL",
-                       "PLANET_SERVES", "SERVED_STORES", "REV_PER_STORE_EUR", "RPE_USED", "INTERNAL_OPERATOR",
-                       "EXTERNAL_SITES", "EXTERNAL_SITES_LOW", "EXTERNAL_SITES_HIGH", "EXTERNAL_OPERATOR",
-                       "RELATIONSHIP_TYPE", "EXTERNAL_PARENT", "EXTERNAL_CLAIMED_SITES",
-                       "GAP_SITES", "PENETRATION_PCT", "COVERAGE_STATE", "GAP_VALUE_ILLUSTRATIVE_EUR",
-                       "EXT_VS_SERVED_FLAG", "EXTERNAL_RELIABILITY", "SOURCE_TIER", "CONFIDENCE_SCORE",
-                       "CONFIDENCE_BAND", "CONFIDENCE_BASIS", "N_SOURCES", "N_INDEPENDENT_SOURCES",
-                       "N_AGREEING_SOURCES", "CORROBORATION_SCOPE", "ABSTAIN_FLAG", "AS_OF_YEAR", "SOURCE_URL",
-                       "OPERATOR_VALIDATION_STATE", "OPERATOR_RELIABILITY", "OPERATOR_CONFIDENCE_BAND",
-                       "OPERATOR_SOURCE_CATEGORY", "N_CANDIDATES", "MULTI_OPERATOR_FLAG", "OPERATOR_CONTRADICTION",
-                       "OPERATING_MODEL", "COMPOSITE_PRIORITY", "RANK_IN_BRAND", "RANK_IN_COUNTRY", "RANK_OVERALL",
-                       "RECOMMENDED_ACTION", "PLAY_TYPE", "NBA_STATE", "BRAND_PRIORITY_RANK",
-                       "BRAND_EVIDENCE_CONFIDENCE_BAND", "TOP_CROSS_BRAND_OPERATOR", "FEEDBACK_VERDICT"]
+                       "PLANET_SERVES", "SERVED_STORES", "SERVED_SINGLESOURCE", "REV_PER_STORE_EUR", "RPE_USED",
+                       "INTERNAL_OPERATOR", "EXTERNAL_SITES", "EXTERNAL_SITES_LOW", "EXTERNAL_SITES_HIGH",
+                       "EXTERNAL_OPERATOR", "RELATIONSHIP_TYPE", "EXTERNAL_PARENT", "EXTERNAL_CLAIMED_SITES",
+                       "GAP_SITES", "GAP_SITES_SINGLESOURCE", "PENETRATION_PCT", "PENETRATION_PCT_SINGLESOURCE",
+                       "COVERAGE_STATE", "COVERAGE_STATE_SINGLESOURCE", "GAP_VALUE_ILLUSTRATIVE_EUR",
+                       "GAP_VALUE_ILLUSTRATIVE_EUR_SINGLESOURCE", "EXT_VS_SERVED_FLAG", "EXTERNAL_RELIABILITY",
+                       "SOURCE_TIER", "CONFIDENCE_SCORE", "CONFIDENCE_BAND", "CONFIDENCE_BASIS", "N_SOURCES",
+                       "N_INDEPENDENT_SOURCES", "N_AGREEING_SOURCES", "CORROBORATION_SCOPE", "ABSTAIN_FLAG",
+                       "AS_OF_YEAR", "SOURCE_URL", "OPERATOR_VALIDATION_STATE", "OPERATOR_RELIABILITY",
+                       "OPERATOR_CONFIDENCE_BAND", "OPERATOR_SOURCE_CATEGORY", "N_CANDIDATES", "MULTI_OPERATOR_FLAG",
+                       "OPERATOR_CONTRADICTION", "OPERATING_MODEL", "COMPOSITE_PRIORITY", "RANK_IN_BRAND",
+                       "RANK_IN_COUNTRY", "RANK_OVERALL", "RECOMMENDED_ACTION", "PLAY_TYPE", "NBA_STATE",
+                       "BRAND_PRIORITY_RANK", "BRAND_EVIDENCE_CONFIDENCE_BAND", "TOP_CROSS_BRAND_OPERATOR",
+                       "FEEDBACK_VERDICT"]
         _AW_CFG = {
-            "GAP_VALUE_ILLUSTRATIVE_EUR": c_eur("Gap value"), "REV_PER_STORE_EUR": c_eur("€/store"),
-            "RPE_USED": c_eur("€/store used"), "PENETRATION_PCT": c_pct("Pen %"),
+            "GAP_VALUE_ILLUSTRATIVE_EUR": c_eur("Gap value (all)"),
+            "GAP_VALUE_ILLUSTRATIVE_EUR_SINGLESOURCE": c_eur("Gap value (3C)"),
+            "REV_PER_STORE_EUR": c_eur("€/store"), "RPE_USED": c_eur("€/store used"),
+            "PENETRATION_PCT": c_pct("Pen % (all)"), "PENETRATION_PCT_SINGLESOURCE": c_pct("Pen % (3C)"),
             "EXTERNAL_SITES": c_int("Ext sites"), "EXTERNAL_SITES_LOW": c_int("Ext low"),
-            "EXTERNAL_SITES_HIGH": c_int("Ext high"), "GAP_SITES": c_int("Gap sites"),
-            "SERVED_STORES": c_int("Served"),
+            "EXTERNAL_SITES_HIGH": c_int("Ext high"),
+            "GAP_SITES": c_int("Gap sites (all)"), "GAP_SITES_SINGLESOURCE": c_int("Gap sites (3C)"),
+            "SERVED_STORES": c_int("Served (all)"), "SERVED_SINGLESOURCE": c_int("Served (3C)"),
+            "COVERAGE_STATE": st.column_config.TextColumn("State (all)"),
+            "COVERAGE_STATE_SINGLESOURCE": st.column_config.TextColumn("State (3C)"),
             "COMPOSITE_PRIORITY": st.column_config.NumberColumn("Priority", format="%.0f"),
             "CONFIDENCE_SCORE": st.column_config.NumberColumn("Conf score", format="%.2f"),
             "SOURCE_URL": st.column_config.LinkColumn("Source"),

@@ -64,6 +64,10 @@ WITH g AS (
     -- gap integrity: gap_sites never negative in the published gap mart
     SELECT 'gap_sites_non_negative',
            (SELECT COUNT(*) FROM {{ ref('mart_gap_cell') }} WHERE gap_sites < 0)
+    UNION ALL
+    -- single-source (3C) gap integrity: the director-logic gap is never negative either
+    SELECT 'gap_sites_singlesource_non_negative',
+           (SELECT COUNT(*) FROM {{ ref('mart_gap_cell') }} WHERE gap_sites_singlesource < 0)
 )
 
 SELECT gate, violations, IFF(violations = 0, 'PASS', 'FAIL') AS result

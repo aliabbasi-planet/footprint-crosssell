@@ -50,6 +50,19 @@ sources:
           - name: total_revenue
           - name: value_transactions
           - name: count_transactions
+      - name: curated_ccl_revenue_churn
+        identifier: CURATED_CCL_REVENUE_CHURN
+        description: >
+          Monthly CCL revenue/churn fact (per location x data source). Read only for
+          the single-source "served" lane: 3C distinct UIDs at the latest completed
+          month, mirroring the commercial team's headline count. Not the estate
+          backbone -- that stays dim_ccl_customer.
+        columns:
+          - name: brand
+          - name: country
+          - name: data_source
+          - name: uid
+          - name: calendar_date
       - name: curated_salesforce_account
         identifier: CURATED_SALESFORCE_ACCOUNT
         description: >

@@ -48,6 +48,7 @@ opm AS (
 SELECT
     g.brand, g.vertical, g.country,
     COALESCE(f.served_stores, 0)                AS served_stores,
+    COALESCE(f.served_singlesource, 0)          AS served_singlesource,
     f.rev_per_store_eur,
     COALESCE(f.rev_per_store_eur, br.brand_rpe) AS rpe_used,
     e.external_sites, e.external_sites_low, e.external_sites_high,
@@ -69,6 +70,23 @@ SELECT
     CASE WHEN e.external_sites IS NOT NULL AND e.external_sites > 0
               AND COALESCE(f.served_stores, 0) > e.external_sites THEN 'UNDERCOUNT_SUSPECT'
          ELSE 'OK' END AS ext_vs_served_flag,
+    -- Single-source (3C) gap recomputation: identical formulas, fed by served_singlesource
+    -- (the commercial headline count) instead of served_stores. Provided side by side; note
+    -- the grain mix (external SITES vs 3C UIDs) is inherited from that definition.
+    CASE WHEN e.external_sites IS NULL THEN NULL
+         ELSE GREATEST(e.external_sites - COALESCE(f.served_singlesource, 0), 0) END AS gap_sites_singlesource,
+    CASE WHEN e.external_sites IS NULL OR e.external_sites = 0 THEN NULL
+         ELSE LEAST(ROUND(100.0 * COALESCE(f.served_singlesource, 0) / e.external_sites, 1), 100.0) END AS penetration_pct_singlesource,
+    CASE WHEN e.external_sites IS NULL                                        THEN 'NO_EXTERNAL'
+         WHEN e.external_sites = 0 AND COALESCE(f.served_singlesource, 0) = 0 THEN 'NO_EXTERNAL'
+         WHEN e.external_sites = 0                                            THEN 'SATURATED'
+         WHEN COALESCE(f.served_singlesource, 0) = 0                          THEN 'WHITESPACE'
+         WHEN f.served_singlesource < e.external_sites                        THEN 'PARTIAL'
+         ELSE 'SATURATED' END AS coverage_state_singlesource,
+    CASE WHEN e.external_sites IS NULL
+            OR COALESCE(NULLIF(GREATEST(f.rev_per_store_eur, 0), 0), br.brand_rpe) IS NULL THEN NULL
+         ELSE ROUND(GREATEST(e.external_sites - COALESCE(f.served_singlesource, 0), 0)
+                    * COALESCE(NULLIF(GREATEST(f.rev_per_store_eur, 0), 0), br.brand_rpe)) END AS gap_value_illustrative_eur_singlesource,
     e.legacy_tier, e.n_independent_sources, e.n_agreeing_sources, e.corroboration_scope,
     e.abstain_flag, e.confidence_score, e.confidence_band, e.confidence_basis,
     e.agree_tol, e.agree_abs_tol,
