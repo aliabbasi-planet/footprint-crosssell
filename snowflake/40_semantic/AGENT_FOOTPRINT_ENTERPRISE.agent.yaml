@@ -17,7 +17,9 @@ instructions:
     where Planet already serves an enterprise brand versus where that brand operates
     externally, and size the resulting cross-sell gap across 191 enterprise brands and
     21 Western-European markets. Ground every quantitative answer in the semantic view;
-    never invent figures.
+    never invent figures. "Served" has two definitions: multisource (distinct sites across
+    all CCL acquiring sources -- the default) and single-source (distinct 3C UIDs at the
+    last completed month -- the commercial director's definition). Each has its own gap.
   response: >
     Be concise and executive. Lead with the number, then the one-line "so what".
     Always say that revenue and gap values are illustrative and unverified (assumed EUR),
@@ -26,9 +28,12 @@ instructions:
   orchestration: >
     Use the footprint_analyst tool for anything quantitative -- totals, rankings, gaps,
     penetration, operator relationships, or next best actions. "Gap" means unserved external
-    sites (external estate minus served). Country names are upper-case.
+    sites (external estate minus served). Country names are upper-case. Default to the
+    multisource served basis; switch to the single-source (3C) columns only when the user
+    asks for single-source, "3C", or "the director's" number, and always say which basis you used.
   sample_questions:
     - question: What is the total illustrative cross-sell gap value?
+    - question: What is the total gap value on the single-source (3C) basis?
     - question: Which 10 brands have the largest gap value?
     - question: Which brands are whitespace in Germany?
     - question: What is the recommended next best action for the top 5 brands?
@@ -41,6 +46,8 @@ tools:
         Query the footprint cross-sell study: served vs external estate, gap sites and gap
         value, penetration, coverage state, operating model, operator intelligence, and the
         per-brand next best action, across 191 enterprise brands and 21 Western-European markets.
+        Served and gap come on two bases -- multisource (all CCL sources, default) and
+        single-source (3C UIDs at the last completed month, the director's definition).
 
 tool_resources:
   footprint_analyst:

@@ -9,12 +9,15 @@
 # `footprint deploy agent` (same templating as the native SQL). Deploy with
 # SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML -- see README.md in this folder.
 # ===========================================================================
-name: footprint_enterprise
+name: SV_FOOTPRINT_ENTERPRISE
 description: >
   Planet cross-sell footprint study across 191 enterprise brands and 21
   Western-European markets. Measured internal "served" footprint from CCL versus
   citation-gated external estate, giving a per-brand and per-cell gap, penetration,
   and illustrative opportunity value, plus the recommended next best action.
+  Served is published on two bases -- multisource (all CCL acquiring sources, the
+  default) and single-source (distinct 3C UIDs at the last completed month, the
+  commercial director's definition) -- each with its own gap.
 
 tables:
   - name: brand_sow
@@ -53,7 +56,11 @@ tables:
       - name: served_stores
         expr: SERVED_STORES
         data_type: NUMBER
-        description: Distinct sites Planet already serves for the brand.
+        description: Distinct sites Planet already serves for the brand (multisource -- all CCL acquiring sources). Default served basis.
+      - name: served_singlesource
+        expr: SERVED_SINGLESOURCE
+        data_type: NUMBER
+        description: Served on the single-source basis -- distinct 3C UIDs at the last completed month (the commercial director's definition).
       - name: rev_ttm_eur
         expr: REV_TTM_EUR
         data_type: NUMBER
@@ -65,23 +72,39 @@ tables:
       - name: gap_sites
         expr: GAP_SITES
         data_type: NUMBER
-        description: Unserved sites (external minus served, floored at zero).
+        description: Unserved sites on the multisource basis (external minus served_stores, floored at zero).
+      - name: gap_sites_singlesource
+        expr: GAP_SITES_SINGLESOURCE
+        data_type: NUMBER
+        description: Unserved sites on the single-source (3C) basis (external minus served_singlesource, floored at zero).
       - name: gap_value_illustrative_eur
         expr: GAP_VALUE_ILLUSTRATIVE_EUR
         data_type: NUMBER
-        description: Illustrative opportunity value of the gap (unserved sites x revenue per store).
+        description: Illustrative opportunity value of the multisource gap (unserved sites x revenue per store).
+      - name: gap_value_illustrative_eur_singlesource
+        expr: GAP_VALUE_ILLUSTRATIVE_EUR_SINGLESOURCE
+        data_type: NUMBER
+        description: Illustrative opportunity value of the single-source (3C) gap (unserved sites x revenue per store).
     metrics:
       - name: total_served_stores
         expr: SUM(brand_sow.served_stores)
-        description: Total served sites across brands.
+        description: Total served sites across brands (multisource -- all CCL sources). Default served basis.
+      - name: total_served_singlesource
+        expr: SUM(brand_sow.served_singlesource)
+        description: Total served across brands on the single-source (3C, last completed month) basis.
+        synonyms: [single source served, 3C served]
       - name: total_revenue_eur
         expr: SUM(brand_sow.rev_ttm_eur)
         description: Total TTM Planet revenue.
         synonyms: [total revenue, revenue]
       - name: total_gap_value_eur
         expr: SUM(brand_sow.gap_value_illustrative_eur)
-        description: Total illustrative gap value (the headline cross-sell opportunity).
+        description: Total illustrative gap value on the multisource basis (the headline cross-sell opportunity).
         synonyms: [opportunity, total opportunity, headline gap]
+      - name: total_gap_value_singlesource_eur
+        expr: SUM(brand_sow.gap_value_illustrative_eur_singlesource)
+        description: Total illustrative gap value on the single-source (3C) basis -- the director's lens.
+        synonyms: [single source gap, 3C gap, director gap]
       - name: total_external_sites
         expr: SUM(brand_sow.external_sites)
         description: Total reconciled external estate.
@@ -112,7 +135,11 @@ tables:
       - name: coverage_state
         expr: COVERAGE_STATE
         data_type: VARCHAR
-        description: WHITESPACE (serve none), PARTIAL, SATURATED, or NO_EXTERNAL.
+        description: WHITESPACE (serve none), PARTIAL, SATURATED, or NO_EXTERNAL -- on the multisource served basis.
+      - name: coverage_state_singlesource
+        expr: COVERAGE_STATE_SINGLESOURCE
+        data_type: VARCHAR
+        description: Coverage state on the single-source (3C) served basis (WHITESPACE / PARTIAL / SATURATED / NO_EXTERNAL).
       - name: operating_model
         expr: OPERATING_MODEL
         data_type: VARCHAR
@@ -129,22 +156,43 @@ tables:
       - name: served_stores
         expr: SERVED_STORES
         data_type: NUMBER
+        description: Served in the cell (multisource -- all CCL sources). Default served basis.
+      - name: served_singlesource
+        expr: SERVED_SINGLESOURCE
+        data_type: NUMBER
+        description: Served in the cell on the single-source (3C, last completed month) basis.
       - name: external_sites
         expr: EXTERNAL_SITES
         data_type: NUMBER
       - name: gap_sites
         expr: GAP_SITES
         data_type: NUMBER
+        description: Unserved sites in the cell on the multisource basis.
+      - name: gap_sites_singlesource
+        expr: GAP_SITES_SINGLESOURCE
+        data_type: NUMBER
+        description: Unserved sites in the cell on the single-source (3C) basis.
       - name: gap_value_illustrative_eur
         expr: GAP_VALUE_ILLUSTRATIVE_EUR
         data_type: NUMBER
+        description: Illustrative multisource gap value for the cell.
+      - name: gap_value_illustrative_eur_singlesource
+        expr: GAP_VALUE_ILLUSTRATIVE_EUR_SINGLESOURCE
+        data_type: NUMBER
+        description: Illustrative single-source (3C) gap value for the cell.
     metrics:
       - name: cell_gap_value_eur
         expr: SUM(gap_cell.gap_value_illustrative_eur)
-        description: Illustrative gap value summed over cells.
+        description: Illustrative gap value summed over cells (multisource).
+      - name: cell_gap_value_singlesource_eur
+        expr: SUM(gap_cell.gap_value_illustrative_eur_singlesource)
+        description: Illustrative gap value summed over cells (single-source / 3C).
       - name: cell_gap_sites
         expr: SUM(gap_cell.gap_sites)
-        description: Unserved sites summed over cells.
+        description: Unserved sites summed over cells (multisource).
+      - name: cell_gap_sites_singlesource
+        expr: SUM(gap_cell.gap_sites_singlesource)
+        description: Unserved sites summed over cells (single-source / 3C).
       - name: cell_count
         expr: COUNT(gap_cell.brand)
         description: Number of brand x country cells.
@@ -266,6 +314,9 @@ verified_queries:
   - name: whitespace_in_market
     question: Which brands are whitespace in Germany?
     sql: SELECT brand, external_sites, gap_sites FROM ${FOOTPRINT_PRES_DB}.${FOOTPRINT_SCHEMA}.MART_GAP_CELL WHERE country = 'GERMANY' AND coverage_state = 'WHITESPACE' ORDER BY gap_value_illustrative_eur DESC NULLS LAST
+  - name: total_gap_value_singlesource
+    question: What is the total gap value on the single-source (3C) basis?
+    sql: SELECT SUM(gap_value_illustrative_eur_singlesource) AS total_gap_value_singlesource_eur FROM ${FOOTPRINT_PRES_DB}.${FOOTPRINT_SCHEMA}.MART_BRAND_SOW
 
 module_custom_instructions:
   sql_generation: >
@@ -274,3 +325,10 @@ module_custom_instructions:
     floored at zero. Prefer the brand_sow table for brand-level totals and gap_cell for
     brand-by-market detail. Country names are upper-case (e.g. 'UNITED KINGDOM'). When a user asks
     for "opportunity" or "the gap", use gap_value_illustrative_eur.
+    Served is published on two bases. Multisource (served_stores, with gap_sites /
+    gap_value_illustrative_eur) counts distinct sites across all CCL acquiring sources and is the
+    default -- use it unless the user says otherwise. Single-source (served_singlesource, with
+    gap_sites_singlesource / gap_value_illustrative_eur_singlesource) counts distinct 3C UIDs at the
+    last completed month and is the commercial director's definition -- use the _singlesource columns
+    whenever the user asks for single-source, "3C", or "the director's" number. Always state which
+    basis a served or gap figure is on.
