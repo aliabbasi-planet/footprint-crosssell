@@ -197,11 +197,11 @@ def _s(v) -> str:
 
 
 def c_eur(label: str, **kw):
-    return st.column_config.NumberColumn(label, format="€%,d", **kw)
+    return st.column_config.NumberColumn(label, format="€%.0f", **kw)
 
 
 def c_int(label: str, **kw):
-    return st.column_config.NumberColumn(label, format="%,d", **kw)
+    return st.column_config.NumberColumn(label, format="%.0f", **kw)
 
 
 def c_pct(label: str, **kw):

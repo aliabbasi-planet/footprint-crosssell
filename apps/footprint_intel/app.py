@@ -83,8 +83,8 @@ TINT = {"CONFIDENCE_BAND": BAND_COLOR, "EVIDENCE_CONFIDENCE_BAND": BAND_COLOR, "
         "OPERATING_MODEL": OPM_COLOR, "PLAY_TYPE": PLAY_COLOR, "STATUS": STATUS_COLOR,
         "VALIDATION_STATE": {"GOLD": "#ECC94B", "CORROBORATED_CLEAN": GREEN, "NEEDS_REVIEW": AMBER, "NO_EXTERNAL": GREY},
         "OPERATOR_CONTRADICTION": {"MATCH": GREEN, "CONTRADICTION": RED, "NO_EXTERNAL": GREY, "NOT_SERVED": MUTED}}
-EUR_FMT = "€%,d"   # whole euros, thousands separators (Streamlit's printf "," extension)
-NUM_FMT = "%,d"
+EUR_FMT = "€%.0f"  # whole euros, no cents (Streamlit's NumberColumn printf has no thousands-separator flag)
+NUM_FMT = "%.0f"
 
 
 def _s(v) -> str:
@@ -2291,7 +2291,7 @@ with panel(tabs[15], "Operator intelligence"):
             else:
                 cards = MV.playbook_cards(pb, top=25)
                 PB_CFG = {"ICP_SCORE": st.column_config.NumberColumn("ICP /100", format="%d"),
-                          "GAP_VALUE_EUR": st.column_config.NumberColumn("Gap €", format="€%,d"),
+                          "GAP_VALUE_EUR": st.column_config.NumberColumn("Gap €", format="€%.0f"),
                           "RECOMMENDED_OPERATOR": "Reach out to", "OUTREACH_TYPE": "Route",
                           "DOMINANT_RELATIONSHIP": "Operating model", "PRIMARY_PRODUCTS": "Primary products",
                           "WARM_INTRO_PATH": "Warm-intro path"}
@@ -2602,19 +2602,19 @@ with panel(tabs[18], "Analyst workbench"):
                    "BRAND_PRIORITY_RANK", "BRAND_EVIDENCE_CONFIDENCE_BAND", "TOP_CROSS_BRAND_OPERATOR",
                    "FEEDBACK_VERDICT"]
     _AW_CFG = {
-        "GAP_VALUE_ILLUSTRATIVE_EUR": st.column_config.NumberColumn("Gap value (all)", format="€%,d"),
-        "GAP_VALUE_ILLUSTRATIVE_EUR_SINGLESOURCE": st.column_config.NumberColumn("Gap value (3C)", format="€%,d"),
-        "REV_PER_STORE_EUR": st.column_config.NumberColumn("€/store", format="€%,d"),
-        "RPE_USED": st.column_config.NumberColumn("€/store used", format="€%,d"),
+        "GAP_VALUE_ILLUSTRATIVE_EUR": st.column_config.NumberColumn("Gap value (all)", format="€%.0f"),
+        "GAP_VALUE_ILLUSTRATIVE_EUR_SINGLESOURCE": st.column_config.NumberColumn("Gap value (3C)", format="€%.0f"),
+        "REV_PER_STORE_EUR": st.column_config.NumberColumn("€/store", format="€%.0f"),
+        "RPE_USED": st.column_config.NumberColumn("€/store used", format="€%.0f"),
         "PENETRATION_PCT": st.column_config.NumberColumn("Pen % (all)", format="%.0f%%"),
         "PENETRATION_PCT_SINGLESOURCE": st.column_config.NumberColumn("Pen % (3C)", format="%.0f%%"),
-        "EXTERNAL_SITES": st.column_config.NumberColumn("Ext sites", format="%,d"),
-        "EXTERNAL_SITES_LOW": st.column_config.NumberColumn("Ext low", format="%,d"),
-        "EXTERNAL_SITES_HIGH": st.column_config.NumberColumn("Ext high", format="%,d"),
-        "GAP_SITES": st.column_config.NumberColumn("Gap sites (all)", format="%,d"),
-        "GAP_SITES_SINGLESOURCE": st.column_config.NumberColumn("Gap sites (3C)", format="%,d"),
-        "SERVED_STORES": st.column_config.NumberColumn("Served (all)", format="%,d"),
-        "SERVED_SINGLESOURCE": st.column_config.NumberColumn("Served (3C)", format="%,d"),
+        "EXTERNAL_SITES": st.column_config.NumberColumn("Ext sites", format="%.0f"),
+        "EXTERNAL_SITES_LOW": st.column_config.NumberColumn("Ext low", format="%.0f"),
+        "EXTERNAL_SITES_HIGH": st.column_config.NumberColumn("Ext high", format="%.0f"),
+        "GAP_SITES": st.column_config.NumberColumn("Gap sites (all)", format="%.0f"),
+        "GAP_SITES_SINGLESOURCE": st.column_config.NumberColumn("Gap sites (3C)", format="%.0f"),
+        "SERVED_STORES": st.column_config.NumberColumn("Served (all)", format="%.0f"),
+        "SERVED_SINGLESOURCE": st.column_config.NumberColumn("Served (3C)", format="%.0f"),
         "COVERAGE_STATE": st.column_config.TextColumn("State (all)"),
         "COVERAGE_STATE_SINGLESOURCE": st.column_config.TextColumn("State (3C)"),
         "COMPOSITE_PRIORITY": st.column_config.NumberColumn("Priority", format="%.0f"),
